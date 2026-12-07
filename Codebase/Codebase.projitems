@@ -15,6 +15,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)SystemFunc\LockList.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)SystemFunc\LockDictionary.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)SystemFunc\Logging.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)SystemFunc\ModEventBus.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)SystemFunc\NetworkCommunication.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)SystemFunc\PlayerFunc.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)systemfunc\PuckFunc.cs" />

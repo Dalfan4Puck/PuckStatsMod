@@ -11,11 +11,6 @@
         internal const string STATS_MOD_NAME = MODS_PREFIX + "stats";
 
         /// <summary>
-        /// Const string, name of the Ruleset mod.
-        /// </summary>
-        internal const string RULESET_MOD_NAME = MODS_PREFIX + "ruleset";
-
-        /// <summary>
         /// Const string, name of the Sounds mod.
         /// </summary>
         internal const string SOUNDS_MOD_NAME = MODS_PREFIX + "sounds";
@@ -36,7 +31,9 @@
         internal const string SOUNDS_FROM_CLIENT_TO_SERVER = SOUNDS_MOD_NAME + "_client";
 
         /// <summary>
-        /// Const float, radius of the puck.
+        /// Const float, unscaled (vanilla) puck radius. Prefer
+        /// <see cref="PuckFunc.GetEffectivePuckRadius"/> at runtime so mods that
+        /// rescale the puck (e.g. CompetitivePuckTweaks PuckScale) are respected.
         /// </summary>
         internal const float PUCK_RADIUS = 0.13f;
 
@@ -221,18 +218,9 @@
         public const string HOME_PLATE_SHOTS_FACED = STATS_MOD_NAME + "HOME_PLATE_SHOTS_FACED";
 
         /// <summary>
-        /// Const string, data name for pausing mods.
-        /// </summary>
-        public const string PAUSE = "pause";
-
-        /// <summary>
         /// Const string, data name for enabling or disabling the logic in mods.
         /// </summary>
         public const string LOGIC = "logic";
 
-        /// <summary>
-        /// Const string, data name for telling mods that Ruleset changed phase manually.
-        /// </summary>
-        public const string CHANGED_PHASE = "chphase";
     }
 }

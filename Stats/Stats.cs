@@ -1,4 +1,4 @@
-﻿// -----------------------------------------------------------------------------
+                                                                                                                                                            // -----------------------------------------------------------------------------
 // DEBUG MODE — comment out for production builds.
 //   Server: appends stats_debug_server.txt to the ./stats/ folder.
 //   Client: appends stats_debug_client.txt to Application.persistentDataPath.
@@ -38,14 +38,14 @@ namespace StatsTooltip {
         /// <summary>
         /// Const string, version of the mod.
         /// </summary>
-        private static readonly string MOD_VERSION = "1.31";
+        private static readonly string MOD_VERSION = "1.38";
 
         /// <summary>
         /// The client version the server requires. Sent to each connecting client so it can
         /// compare against its own MOD_VERSION and notify the user if out of date.
         /// Bump this whenever a client update is mandatory/recommended.
         /// </summary>
-        private static readonly string COMPATIBLE_CLIENT_VERSION = "1.31";
+        private static readonly string COMPATIBLE_CLIENT_VERSION = "1.38";
 
         /// <summary>
         /// ReadOnlyCollection of string, collection of datanames to not log.
@@ -206,7 +206,6 @@ namespace StatsTooltip {
         /// </summary>
         internal static ModServerConfig ModServerConfig { get; set; } = new ModServerConfig();
 
-        private static bool? _rulesetModEnabled = null;
 
         private static bool _sendSavePercDuringGoalNextFrame = false;
 
@@ -301,11 +300,6 @@ namespace StatsTooltip {
         private static PuckRaycast _puckRaycast;
 
         /// <summary>
-        /// Bool, true if there's a pause in play.
-        /// </summary>
-        private static bool _paused = false;
-
-        /// <summary>
         /// Bool, true if the mod's logic has to be runned.
         /// </summary>
         private static bool _logic = true;
@@ -328,6 +322,7 @@ namespace StatsTooltip {
         /// Bool, true if the mod has registered with the named message handler for server/client communication.
         /// </summary>
         private static bool _hasRegisteredWithNamedMessageHandler = false;
+        private static CustomMessagingManager _clientMessagingManager;
 
         private static readonly LockDictionary<string, int> _sog = new LockDictionary<string, int>();
         // Client-side: synced from server
@@ -483,7 +478,7 @@ namespace StatsTooltip {
         //   outer else-branch (line ~2560) BEFORE the guard is evaluated, so the guard was always
         //   true on the very first tick and the entire GameOver export block was permanently dead.
         //   All exports were silently falling through to the Warmup fallback, which announced
-        //   correctly most of the time but was gated on `GameManager.Instance != null` — causing
+        //   correctly most of the time but was gated on `StatsLive.Game != null` — causing
         //   silent (no chat) exports whenever GameManager was null at the Warmup transition.
         private static bool _gameOverBlockEntered = false;
         private static bool _exportedAtGameOver    = false;
@@ -525,6 +520,29 @@ namespace StatsTooltip {
         private static bool _teamTooltipsSetup = false;
         /// <summary>True while a deferred SetupTeamTooltips callback is queued (avoids stacking retries).</summary>
         private static bool _teamTooltipSetupScheduled = false;
+        /// <summary>True while the client period/gameclock.txt export loop is scheduled.</summary>
+        private static bool _clientClockExportLoopActive = false;
+        /// <summary>Last values written, used to avoid redundant disk writes between clock ticks.</summary>
+        private static int _lastExportedPeriod = int.MinValue;
+        private static int _lastExportedClockTick = int.MinValue;
+        /// <summary>Time (realtimeSinceStartup) the pending SetupTeamTooltips callback was queued.</summary>
+        private static float _teamTooltipSetupScheduledAt = 0f;
+        /// <summary>
+        /// Seconds after which a pending team-tooltip setup is considered stale. On first join the
+        /// deferred callback scheduled on the scoreboard container can be orphaned (panel scheduler
+        /// not live yet), leaving _teamTooltipSetupScheduled stuck true and blocking all retries.
+        /// Treating a stale schedule as "not pending" lets StylePlayer re-arm the setup.
+        /// </summary>
+        private const float TEAM_TOOLTIP_SETUP_STALE_SECONDS = 2.5f;
+
+        /// <summary>
+        /// True if a team-tooltip setup callback is queued and hasn't gone stale. A stale pending
+        /// state (orphaned deferred callback) returns false so retries can proceed.
+        /// </summary>
+        private static bool IsTeamTooltipSetupPending() {
+            return _teamTooltipSetupScheduled
+                && (Time.realtimeSinceStartup - _teamTooltipSetupScheduledAt) < TEAM_TOOLTIP_SETUP_STALE_SECONDS;
+        }
 
         private static readonly LockDictionary<string, Label> _sogLabels = new LockDictionary<string, Label>();
 
@@ -580,6 +598,7 @@ namespace StatsTooltip {
         /// <summary>Throttles expensive play-by-play scans in Server_Tick (matches PuckRaycast CHECK_EVERY_X_FRAMES).</summary>
         private static int _serverPlayLogicTick = 0;
         private const int SERVER_PLAY_LOGIC_EVERY_N_TICKS = 6;
+        private static readonly PlayerTeam[] PlayLogicTeams = { PlayerTeam.Blue, PlayerTeam.Red };
         
         // Circuit breaker for batching failures - prevents server crashes
         private static int _batchingFailureCount = 0;
@@ -667,20 +686,20 @@ namespace StatsTooltip {
         /// <summary>
         /// Class that patches the Server_SpawnPuck event from PuckManager.
         /// </summary>
-        [HarmonyPatch(typeof(PuckManager), nameof(PuckManager.Server_SpawnPuck))]
+        [HarmonyPatch(typeof(PuckManager), "SpawnPuck")]
         public class PuckManager_Server_SpawnPuck_Patch {
             [HarmonyPostfix]
             public static void Postfix(ref Puck __result, Vector3 position, Quaternion rotation, bool isReplay) {
                 try {
                     // If this is not the server or this is a replay or game is not started, do not use the patch.
-                    if (!ServerFunc.IsDedicatedServer() || isReplay || (GameManager.Instance.Phase != GamePhase.Play && GameManager.Instance.Phase != GamePhase.FaceOff))
+                    if (!ServerFunc.IsDedicatedServer() || isReplay || (StatsLive.Game.Phase != GamePhase.Play && StatsLive.Game.Phase != GamePhase.FaceOff))
                         return;
 
                     __result.gameObject.AddComponent<PuckRaycast>();
                     _puckRaycast = __result.gameObject.GetComponent<PuckRaycast>();
                     
                     // Record Faceoff event when puck spawns (only once per period/game start)
-                    if (!isReplay && GameManager.Instance != null && GameManager.Instance.Phase == GamePhase.Play && !_faceoffRecordedForCurrentPeriod) {
+                    if (!isReplay && StatsLive.Game != null && StatsLive.Game.Phase == GamePhase.Play && !_faceoffRecordedForCurrentPeriod) {
                         // Clear any pending outcomes from previous faceoff
                         _pendingBlueFaceoffOutcome = null;
                         _pendingRedFaceoffOutcome = null;
@@ -714,14 +733,14 @@ namespace StatsTooltip {
                 NetworkObjectReference puckNetworkObjectReference) {
                 try {
                     // If this is not the server or game is not started, do not use the patch.
-                    if (!ServerFunc.IsDedicatedServer() || RulesetModEnabled() || !_logic)
+                    if (!ServerFunc.IsDedicatedServer() || !_logic)
                         return true;
 
                     // Reset own goal flag
                     _isCurrentGoalOwnGoal = false;
 
                     // Resolve goal player from NetworkObjectReference
-                    Player goalPlayer = NetworkingUtils.GetPlayerFromNetworkObjectReference(goalPlayerNetworkObjectReference);
+                    Player goalPlayer = NetworkUtils.GetComponentFromNetworkObjectReference<Player>(goalPlayerNetworkObjectReference);
 
                     if (goalPlayer != null) {
                         // Normal goal - offensive player got credit
@@ -733,19 +752,19 @@ namespace StatsTooltip {
                     _isCurrentGoalOwnGoal = true;
                     // For own goals, the player who last touched the puck is from the defending team (the team that got scored on)
                     PlayerTeam defendingTeam = TeamFunc.GetOtherTeam(byTeam);
-                    Player lastTouchPlayer = PlayerManager.Instance.GetPlayerBySteamId(_lastPlayerOnPuckTipIncludedSteamId[defendingTeam].SteamId);
+                    Player lastTouchPlayer = PlayerRegistry.GetPlayerBySteamId(_lastPlayerOnPuckTipIncludedSteamId[defendingTeam].SteamId);
 
                     if (lastTouchPlayer != null) {
                         // Server_NotifyGoalScoredRpc fires once per connected client — only announce once.
                         float currentGameTime = GetCurrentGameTime();
                         int currentPeriod = GetCurrentPeriod();
-                        string ownGoalKey = lastTouchPlayer.SteamId.Value.Value;
+                        string ownGoalKey = lastTouchPlayer.SteamId;
                         bool isDuplicateOwnGoal = ownGoalKey == _lastGoalDedupeSteamId
                             && currentPeriod == _lastGoalDedupePeriod
                             && Math.Abs(currentGameTime - _lastGoalDedupeTime) < 1.0f;
 
                         if (!isDuplicateOwnGoal) {
-                            NetworkBehaviourSingleton<ChatManager>.Instance.Server_BroadcastChatMessage($"OWN GOAL BY {lastTouchPlayer.Username.Value}");
+                            StatsLive.Chat.Server_BroadcastChatMessage($"OWN GOAL BY {lastTouchPlayer.Username}");
                         }
                         // Don't call SendSOGDuringGoal for own goals - they shouldn't count as shots on goal
                     }
@@ -772,17 +791,17 @@ namespace StatsTooltip {
                         return;
 
                     // Resolve players and puck from NetworkObjectReferences
-                    Player goalPlayer = NetworkingUtils.GetPlayerFromNetworkObjectReference(goalPlayerNetworkObjectReference);
-                    Player assistPlayer = NetworkingUtils.GetPlayerFromNetworkObjectReference(assistPlayerNetworkObjectReference);
-                    Player secondAssistPlayer = NetworkingUtils.GetPlayerFromNetworkObjectReference(secondAssistPlayerNetworkObjectReference);
-                    Puck puck = NetworkingUtils.GetPuckFromNetworkObjectReference(puckNetworkObjectReference);
+                    Player goalPlayer = NetworkUtils.GetComponentFromNetworkObjectReference<Player>(goalPlayerNetworkObjectReference);
+                    Player assistPlayer = NetworkUtils.GetComponentFromNetworkObjectReference<Player>(assistPlayerNetworkObjectReference);
+                    Player secondAssistPlayer = NetworkUtils.GetComponentFromNetworkObjectReference<Player>(secondAssistPlayerNetworkObjectReference);
+                    Puck puck = NetworkUtils.GetComponentFromNetworkObjectReference<Puck>(puckNetworkObjectReference);
 
                     // For own goals, identify the last defender who touched the puck via our internal tracking
                     Player lastPlayer = null;
                     bool isOwnGoal = _isCurrentGoalOwnGoal;
                     if (isOwnGoal) {
                         PlayerTeam defendingTeam = TeamFunc.GetOtherTeam(byTeam);
-                        lastPlayer = PlayerManager.Instance.GetPlayerBySteamId(_lastPlayerOnPuckTipIncludedSteamId[defendingTeam].SteamId);
+                        lastPlayer = PlayerRegistry.GetPlayerBySteamId(_lastPlayerOnPuckTipIncludedSteamId[defendingTeam].SteamId);
                     }
 
                     // Record play-by-play event first to get precise timestamp
@@ -795,7 +814,7 @@ namespace StatsTooltip {
                             if (lastPlayer != null && lastPlayer) {
                                 float currentGameTime = GetCurrentGameTime();
                                 int currentPeriod = GetCurrentPeriod();
-                                string ownGoalKey = lastPlayer.SteamId.Value.Value;
+                                string ownGoalKey = lastPlayer.SteamId;
                                 bool isDuplicateOwnGoal = ownGoalKey == _lastGoalDedupeSteamId
                                     && currentPeriod == _lastGoalDedupePeriod
                                     && Math.Abs(currentGameTime - _lastGoalDedupeTime) < 1.0f;
@@ -821,7 +840,7 @@ namespace StatsTooltip {
                                 // Only record the PBP Goal event once ? same dedup check used for _goals below.
                                 float currentGameTime = GetCurrentGameTime();
                                 int currentPeriod = GetCurrentPeriod();
-                                string scorerId = goalPlayer.SteamId.Value.Value;
+                                string scorerId = goalPlayer.SteamId;
                                 bool alreadyRecordedInPBP = scorerId == _lastGoalDedupeSteamId
                                     && currentPeriod == _lastGoalDedupePeriod
                                     && Math.Abs(currentGameTime - _lastGoalDedupeTime) < 1.0f;
@@ -835,7 +854,7 @@ namespace StatsTooltip {
                                     if (goalEvent.EventType != PlayByPlayEventType.Goal) {
                                         goalEvent = _playByPlayEvents
                                             .Where(e => e.EventType == PlayByPlayEventType.Goal &&
-                                                       e.PlayerSteamId == goalPlayer.SteamId.Value.Value &&
+                                                       e.PlayerSteamId == goalPlayer.SteamId &&
                                                        e.GameTime > 0f)
                                             .OrderByDescending(e => e.GameTime)
                                             .FirstOrDefault();
@@ -850,7 +869,7 @@ namespace StatsTooltip {
                         // Use precise gameTime and period from play-by-play event if available, otherwise fall back to GetCurrentGameTime
                         float gameTime = goalEvent != null ? goalEvent.GameTime : GetCurrentGameTime();
                         int period = goalEvent != null ? goalEvent.Period : GetCurrentPeriod();
-                        string scorerSteamId = goalPlayer.SteamId.Value.Value;
+                        string scorerSteamId = goalPlayer.SteamId;
 
                         // Dedup guard: Server_NotifyGoalScoredRpc fires once per connected client.
                         // Only record the goal the first time we see it (same scorer, period, and game time).
@@ -870,8 +889,8 @@ namespace StatsTooltip {
                                 Period = period,
                                 Team = byTeam == PlayerTeam.Blue ? "Blue" : "Red",
                                 Scorer = scorerSteamId,
-                                PrimaryAssist = assistPlayer != null ? assistPlayer.SteamId.Value.Value : null,
-                                SecondaryAssist = secondAssistPlayer != null ? secondAssistPlayer.SteamId.Value.Value : null,
+                                PrimaryAssist = assistPlayer != null ? assistPlayer.SteamId : null,
+                                SecondaryAssist = secondAssistPlayer != null ? secondAssistPlayer.SteamId : null,
                                 GWG = false, // Will be calculated later during export
                                 DefendingGoalieSteamId = defendingGoalieSteamId,
                                 IsEmptyNet = isEmptyNet
@@ -907,7 +926,6 @@ namespace StatsTooltip {
         /// <summary>
         /// Class that patches the RemovePlayer event from UIScoreboard.
         /// </summary>
-        [HarmonyPatch(typeof(UIScoreboard), nameof(UIScoreboard.RemovePlayer))]
         public class UIScoreboard_RemovePlayer_Patch {
             [HarmonyPostfix]
             public static void Postfix(Player player) {
@@ -916,7 +934,7 @@ namespace StatsTooltip {
                     if (ServerFunc.IsDedicatedServer())
                         return;
 
-                    string steamId = player.SteamId.Value.Value;
+                    string steamId = player.SteamId;
                     _sogLabels.Remove(steamId);
                     UnregisterPlayerTooltipPointerHandlers(steamId);
                     _sogHoverCallbacksRegistered.Remove(steamId);
@@ -980,7 +998,7 @@ namespace StatsTooltip {
             string gameReferenceId = !string.IsNullOrEmpty(_currentGameReferenceId) ? _currentGameReferenceId : DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");
             string sanitizedFileHeader = StripHtmlTags(ModServerConfig.FileHeaderName);
             string fullFileName = $"{sanitizedFileHeader}_{gameReferenceId}_stats";
-            NetworkBehaviourSingleton<ChatManager>.Instance.Server_BroadcastChatMessage($"{endedMessage} Stats exported - {fullFileName}");
+            StatsLive.Chat.Server_BroadcastChatMessage($"{endedMessage} Stats exported - {fullFileName}");
             return true;
         }
 
@@ -988,87 +1006,87 @@ namespace StatsTooltip {
         /// Performs full server-side stats and play-by-play reset. Called on PreGame entry (new game) or Warmup -> FaceOff fallback.
         /// </summary>
         private static void ResetAllServerStatsAndPlayByPlay() {
-            List<Player> players = PlayerManager.Instance != null ? PlayerManager.Instance.GetPlayers() : new List<Player>();
+            List<Player> players = PlayerRegistry.GetPlayers().ToList();
             foreach (string key in new List<string>(_savePerc.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _savePerc[key] = (0, 0);
                 else
                     _savePerc.Remove(key);
             }
             foreach (string key in new List<string>(_stickSaves.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _stickSaves[key] = 0;
                 else
                     _stickSaves.Remove(key);
             }
             foreach (string key in new List<string>(_bodySaves.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _bodySaves[key] = 0;
                 else
                     _bodySaves.Remove(key);
             }
             foreach (string key in new List<string>(_blocks.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _blocks[key] = 0;
                 else
                     _blocks.Remove(key);
             }
             foreach (string key in new List<string>(_hits.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _hits[key] = 0;
                 else
                     _hits.Remove(key);
             }
             foreach (string key in new List<string>(_takeaways.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _takeaways[key] = 0;
                 else
                     _takeaways.Remove(key);
             }
             foreach (string key in new List<string>(_turnovers.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _turnovers[key] = 0;
                 else
                     _turnovers.Remove(key);
             }
             foreach (string key in new List<string>(_puckTouches.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _puckTouches[key] = 0;
                 else
                     _puckTouches.Remove(key);
             }
             foreach (string key in new List<string>(_shotAttempts.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _shotAttempts[key] = 0;
                 else
                     _shotAttempts.Remove(key);
             }
             foreach (string key in new List<string>(_exits.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _exits[key] = 0;
                 else
                     _exits.Remove(key);
             }
             foreach (string key in new List<string>(_entries.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _entries[key] = 0;
                 else
                     _entries.Remove(key);
             }
             foreach (string key in new List<string>(_passes.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _passes[key] = 0;
                 else
                     _passes.Remove(key);
             }
             foreach (string key in new List<string>(_sog.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _sog[key] = 0;
                 else
                     _sog.Remove(key);
             }
             foreach (string key in new List<string>(_possessionTimeSeconds.Keys)) {
-                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId.Value.Value == key) != null)
+                if (players.Count > 0 && players.FirstOrDefault(x => x.SteamId == key) != null)
                     _possessionTimeSeconds[key] = 0.0;
                 else
                     _possessionTimeSeconds.Remove(key);
@@ -1138,7 +1156,9 @@ namespace StatsTooltip {
         // Per-game stat reset is handled by ResetAllServerStatsAndPlayByPlay().
 
         /// <summary>
-        /// Class that patches the Update event from ServerManager.
+        /// Play tracking, save windows, and stat batching. This is the same once-a-second
+        /// GameManager.Server_Tick the season files were recorded on. Save windows, raycast
+        /// confirmation, and the crease delta are all counted in those ticks.
         /// </summary>
         [HarmonyPatch(typeof(GameManager), "Server_Tick")]
         public class GameManager_Server_Tick_Patch {
@@ -1174,14 +1194,16 @@ namespace StatsTooltip {
                     // handled exclusively by GameManager_Server_GoalScored_Patch (Harmony Prefix).
 
                     // If game is not started, do not use the rest of the patch.
-                    if (PlayerManager.Instance == null || PuckManager.Instance == null || GameManager.Instance.Phase != GamePhase.Play || _paused)
+                    if (StatsLive.Game == null || StatsLive.Game.Phase != GamePhase.Play)
+                        return;
+                    if (_puckRaycast == null)
                         return;
 
                     _serverPlayLogicTick++;
                     bool runPlayByPlayScan = (_serverPlayLogicTick % SERVER_PLAY_LOGIC_EVERY_N_TICKS == 0);
 
                     // Check for raycast state changes and record shots when raycast confirms
-                    foreach (PlayerTeam defendingTeam in new List<PlayerTeam> { PlayerTeam.Blue, PlayerTeam.Red }) {
+                    foreach (PlayerTeam defendingTeam in PlayLogicTeams) {
                         float currentGameTime = GetCurrentGameTime();
                         bool currentRaycastState = _puckRaycast.PuckIsGoingToNet[defendingTeam];
                         bool previousRaycastState = _previousRaycastState.TryGetValue(defendingTeam, out bool prev) ? prev : false;
@@ -1294,12 +1316,9 @@ namespace StatsTooltip {
                     }
 
                     // Save logic.
-                    foreach (PlayerTeam key in new List<PlayerTeam>(_checkIfPuckWasSaved.Keys)) {
-                            SaveCheck saveCheck = _checkIfPuckWasSaved[key];
-                            if (!saveCheck.HasToCheck) {
-                                _checkIfPuckWasSaved[key] = new SaveCheck();
+                    foreach (PlayerTeam key in PlayLogicTeams) {
+                            if (!_checkIfPuckWasSaved.TryGetValue(key, out SaveCheck saveCheck) || !saveCheck.HasToCheck)
                                 continue;
-                            }
 
                             //Logging.Log($"kvp.Check {saveCheck.FramesChecked} for team net {key} by {saveCheck.ShooterSteamId}.", ModServerConfig, true);
 
@@ -1324,7 +1343,7 @@ namespace StatsTooltip {
                                 // Get other team goalie.
                                 Player goalie = PlayerFunc.GetOtherTeamGoalie(saveCheck.ShooterTeam);
                                 if (goalie != null) {
-                                    string _goaliePlayerSteamId = goalie.SteamId.Value.Value;
+                                    string _goaliePlayerSteamId = goalie.SteamId;
                                     if (!_savePerc.TryGetValue(_goaliePlayerSteamId, out var savePercValue)) {
                                         _savePerc.Add(_goaliePlayerSteamId, (0, 0));
                                         savePercValue = (0, 0);
@@ -1342,7 +1361,7 @@ namespace StatsTooltip {
                                     }
                                     
                                     // Record Save event in play-by-play
-                                    Puck savePuck = PuckManager.Instance?.GetPuck();
+                                    Puck savePuck = PuckRegistry.GetPuck();
                                     bool isHomePlateSave = false;
                                     if (goalie != null && goalie && savePuck != null) {
                                         Vector3 puckPos = savePuck.transform.position;
@@ -1430,7 +1449,7 @@ namespace StatsTooltip {
                                                 // Find the blocker from the block check if available
                                                 var blockCheck = _checkIfPuckWasBlocked.TryGetValue(saveCheck.ShooterTeam, out var bc) ? bc : null;
                                                 if (blockCheck != null && !string.IsNullOrEmpty(blockCheck.BlockerSteamId)) {
-                                                    Player blocker = PlayerManager.Instance.GetPlayerBySteamId(blockCheck.BlockerSteamId);
+                                                    Player blocker = PlayerRegistry.GetPlayerBySteamId(blockCheck.BlockerSteamId);
                                                     if (blocker != null && blocker && savePuck != null) {
                                                         RecordPlayByPlayEventInternal(PlayByPlayEventType.Block, blocker, puckPos, puckVel, "failed");
                                                     }
@@ -1499,7 +1518,7 @@ namespace StatsTooltip {
                                         // Check if release info is recent (within last 5 seconds) to prevent using stale data
                                         float timeSinceRelease = (float)(DateTime.UtcNow - releaseInfo.ReleaseTime).TotalSeconds;
                                         if (timeSinceRelease <= 5f) {
-                                            Player shooter = PlayerManager.Instance.GetPlayerBySteamId(releaseInfo.ShooterSteamId);
+                                            Player shooter = PlayerRegistry.GetPlayerBySteamId(releaseInfo.ShooterSteamId);
                                             if (shooter != null && shooter) {
                                                 // Double-check that no shot event already exists for this shooter (prevent duplicates)
                                                 var existingShot = _playByPlayEvents.LastOrDefault(e => 
@@ -1547,7 +1566,7 @@ namespace StatsTooltip {
                                     
                                     // Fallback: If no release info available, use touch events (mimic goal fallback process)
                                     if (!retroactiveShotCreated) {
-                                        Player shooter = PlayerManager.Instance.GetPlayerBySteamId(saveCheck.ShooterSteamId);
+                                        Player shooter = PlayerRegistry.GetPlayerBySteamId(saveCheck.ShooterSteamId);
                                         if (shooter != null && shooter) {
                                             // Find the last touch event for this shooter (try multiple time windows)
                                             var lastTouchEvent = _playByPlayEvents.LastOrDefault(e => 
@@ -1625,7 +1644,7 @@ namespace StatsTooltip {
                                                 
                                                 // Also track home plate save for goalie (since we're creating retroactive shot from touch)
                                                 if (goalie != null && goalie) {
-                                                    string _goaliePlayerSteamId = goalie.SteamId.Value.Value;
+                                                    string _goaliePlayerSteamId = goalie.SteamId;
                                                     if (!_homePlateSaves.TryGetValue(_goaliePlayerSteamId, out int hpSaveValue)) {
                                                         _homePlateSaves.Add(_goaliePlayerSteamId, 0);
                                                         hpSaveValue = 0;
@@ -1651,7 +1670,7 @@ namespace StatsTooltip {
                                 _checkIfPuckWasBlocked[key] = new BlockCheck();
                             }
                             else {
-                                if (++saveCheck.FramesChecked > ServerManager.Instance.Server.Value.TickRate)
+                                if (++saveCheck.FramesChecked > StatsLive.TickRate)
                                     _checkIfPuckWasSaved[key] = new SaveCheck();
                             }
                         }
@@ -1659,12 +1678,9 @@ namespace StatsTooltip {
                         // Block logic.
                         // Blocks should only happen if a shot was determined to be on net, but was touched by a defending player
                         // and did not reach the goalie or goal.
-                        foreach (PlayerTeam key in new List<PlayerTeam>(_checkIfPuckWasBlocked.Keys)) {
-                            BlockCheck blockCheck = _checkIfPuckWasBlocked[key];
-                            if (!blockCheck.HasToCheck) {
-                                _checkIfPuckWasBlocked[key] = new BlockCheck();
+                        foreach (PlayerTeam key in PlayLogicTeams) {
+                            if (!_checkIfPuckWasBlocked.TryGetValue(key, out BlockCheck blockCheck) || !blockCheck.HasToCheck)
                                 continue;
-                            }
 
                             //Logging.Log($"kvp.Check {blockCheck.FramesChecked} for team {key} blocked by {blockCheck.BlockerSteamId}.", ModServerConfig, true);
 
@@ -1705,8 +1721,8 @@ namespace StatsTooltip {
                                 } else if ((saveOccurred || recentSaveExists) && shotAttemptExists) {
                                     // Save occurred after block check was set up - record as failed block
                                     // This means the shot was blocked but still went on net
-                                    Player blocker = PlayerManager.Instance.GetPlayerBySteamId(blockCheck.BlockerSteamId);
-                                    Puck blockPuck = PuckManager.Instance?.GetPuck();
+                                    Player blocker = PlayerRegistry.GetPlayerBySteamId(blockCheck.BlockerSteamId);
+                                    Puck blockPuck = PuckRegistry.GetPuck();
                                     if (blocker != null && blocker && blockPuck != null) {
                                         Vector3 puckPos = blockPuck.transform.position;
                                         Vector3 puckVel = blockPuck.GetComponent<Rigidbody>()?.linearVelocity ?? Vector3.zero;
@@ -1723,14 +1739,14 @@ namespace StatsTooltip {
                                 _checkIfPuckWasBlocked[key] = new BlockCheck();
                             }
                             else {
-                                if (++blockCheck.FramesChecked > ServerManager.Instance.Server.Value.TickRate)
+                                if (++blockCheck.FramesChecked > StatsLive.TickRate)
                                     _checkIfPuckWasBlocked[key] = new BlockCheck();
                             }
                         }
 
-                    Puck puck = PuckManager.Instance.GetPuck();
+                    Puck puck = PuckRegistry.GetPuck();
                     if (puck) {
-                        _puckZCoordinateDifference = (puck.Rigidbody.transform.position.z - _puckLastCoordinate.z) / 240 * ServerManager.Instance.Server.Value.TickRate;
+                        _puckZCoordinateDifference = (puck.Rigidbody.transform.position.z - _puckLastCoordinate.z) / 240 * StatsLive.TickRate;
                         _puckLastCoordinate = new Vector3(puck.Rigidbody.transform.position.x, puck.Rigidbody.transform.position.y, puck.Rigidbody.transform.position.z);
                     }
                 }
@@ -1746,10 +1762,10 @@ namespace StatsTooltip {
         /// Class that patches the UpdatePlayer event from UIScoreboard.
         /// </summary>
         // UpdatePlayer was renamed in B323; using string literal so compile succeeds ? verify method name at runtime
-        [HarmonyPatch(typeof(UIScoreboard), nameof(UIScoreboard.StylePlayer))]
+        [HarmonyPatch(typeof(UIScoreboard), "Render")]
         public class UIScoreboard_StylePlayer_Patch {
             [HarmonyPostfix]
-            public static void Postfix(UIScoreboard __instance, Player player) {
+            public static void Postfix(UIScoreboard __instance) {
                 try {
                     // If this is the server, do not use the patch.
                     if (ServerFunc.IsDedicatedServer())
@@ -1759,21 +1775,14 @@ namespace StatsTooltip {
                     DebugTrace.Write("StylePlayer", $"Patch firing. serverHasResponded={_serverHasResponded} registered={_hasRegisteredWithNamedMessageHandler}");
                     #endif
 
-                    if (!_hasRegisteredWithNamedMessageHandler) {
-                        NetworkManager.Singleton.CustomMessagingManager.RegisterNamedMessageHandler(Constants.FROM_SERVER_TO_CLIENT, ReceiveData);
-                        _hasRegisteredWithNamedMessageHandler = true;
+                    EnsureClientHandshake();
+
+
+                    foreach (Player player in PlayerRegistry.GetPlayers()) {
+                        if (player != null)
+                            OnClientStylePlayer(__instance, player);
                     }
-
-                    if (!_serverHasResponded) {
-                        DateTime now = DateTime.UtcNow;
-                        if (_lastDateTimeAskStartupData + TimeSpan.FromSeconds(1) < now && _askServerForStartupDataCount++ < 10) {
-                            _lastDateTimeAskStartupData = now;
-                            NetworkCommunication.SendData(Constants.ASK_SERVER_FOR_STARTUP_DATA, MOD_VERSION, NetworkManager.ServerClientId, Constants.FROM_CLIENT_TO_SERVER, _clientConfig);
-                        }
-                    }
-
-
-                    OnClientStylePlayer(__instance, player);
+                    ReorderScoreboardPlayers(StatsLive.ScoreboardWindow(__instance));
                 }
                 catch (Exception ex) {
                     Logging.LogError($"Error in UIScoreboard_UpdateServer_Patch Postfix().\n{ex}", _clientConfig);
@@ -1784,7 +1793,6 @@ namespace StatsTooltip {
         /// <summary>
         /// Re-applies position sort after the game's SortPlayers so vanilla reordering does not win.
         /// </summary>
-        [HarmonyPatch(typeof(UIScoreboard), nameof(UIScoreboard.SortPlayers))]
         public class UIScoreboard_SortPlayers_Patch {
             [HarmonyPostfix]
             public static void Postfix(UIScoreboard __instance) {
@@ -1809,7 +1817,7 @@ namespace StatsTooltip {
             [HarmonyPostfix]
             public static void Postfix(Puck __instance, Collision collision) {
                 // If this is not the server or game is not started, do not use the patch.
-                if (!ServerFunc.IsDedicatedServer() || _paused || GameManager.Instance.Phase != GamePhase.Play || !_logic)
+                if (!ServerFunc.IsDedicatedServer() || StatsLive.Game.Phase != GamePhase.Play || !_logic)
                     return;
 
                 try {
@@ -1829,7 +1837,7 @@ namespace StatsTooltip {
                         player = stick.Player;
                     }
 
-                    string currentPlayerSteamId = player.SteamId.Value.Value;
+                    string currentPlayerSteamId = player.SteamId;
 
                     // Track puck touches - only count when first touching (OnCollisionEnter)
                     // Handle stick touches for both skaters and goalies
@@ -1886,7 +1894,7 @@ namespace StatsTooltip {
                     PlayerTeam otherTeam = TeamFunc.GetOtherTeam(player.Team);
 
                     if (_puckRaycast.PuckIsGoingToNet[player.Team]) {
-                        if (PlayerFunc.IsGoalie(player) && Math.Abs(player.PlayerBody.Rigidbody.transform.position.z) > 13.5) {
+                        if (PlayerFunc.IsGoalie(player) && Math.Abs(RinkSpace.ToLocal(player.PlayerBody.Rigidbody.transform.position).z) > 13.5) {
                             PlayerTeam shooterTeam = otherTeam;
                             string shooterSteamId = _lastPlayerOnPuckTipIncludedSteamId[shooterTeam].SteamId;
                             if (!string.IsNullOrEmpty(shooterSteamId)) {
@@ -1916,7 +1924,7 @@ namespace StatsTooltip {
                             if (!string.IsNullOrEmpty(shooterSteamId)) {
                                 _checkIfPuckWasBlocked[player.Team] = new BlockCheck {
                                     HasToCheck = true,
-                                    BlockerSteamId = player.SteamId.Value.Value,
+                                    BlockerSteamId = player.SteamId,
                                     ShooterTeam = shooterTeam,
                                     BlockGameTime = GetCurrentGameTime(), // Store the game time when block check is set up
                                 };
@@ -1924,7 +1932,7 @@ namespace StatsTooltip {
                         }
                     }
                     else {
-                        if (_lastTeamOnPuckTipIncluded == otherTeam && PlayerFunc.IsGoalie(player) && Math.Abs(player.PlayerBody.Rigidbody.transform.position.z) > 13.5) {
+                        if (_lastTeamOnPuckTipIncluded == otherTeam && PlayerFunc.IsGoalie(player) && Math.Abs(RinkSpace.ToLocal(player.PlayerBody.Rigidbody.transform.position).z) > 13.5) {
                             if ((player.Team == PlayerTeam.Blue && _puckZCoordinateDifference > ModServerConfig.GoalieSaveCreaseSystemZDelta) || (player.Team == PlayerTeam.Red && _puckZCoordinateDifference < -ModServerConfig.GoalieSaveCreaseSystemZDelta)) {
                                 (double startX, double endX) = (0, 0);
                                 (double startZ, double endZ) = (0, 0);
@@ -1937,11 +1945,12 @@ namespace StatsTooltip {
                                     (startZ, endZ) = ZoneFunc.ICE_Z_POSITIONS[IceElement.RedTeam_BluePaint];
                                 }
 
+                                Vector3 creasePos = RinkSpace.ToLocal(player.PlayerBody.Rigidbody.transform.position);
                                 bool goalieIsInHisCrease = true;
-                                if (player.PlayerBody.Rigidbody.transform.position.x - ModServerConfig.GoalieRadius < startX ||
-                                    player.PlayerBody.Rigidbody.transform.position.x + ModServerConfig.GoalieRadius > endX ||
-                                    player.PlayerBody.Rigidbody.transform.position.z - ModServerConfig.GoalieRadius < startZ ||
-                                    player.PlayerBody.Rigidbody.transform.position.z + ModServerConfig.GoalieRadius > endZ) {
+                                if (creasePos.x - ModServerConfig.GoalieRadius < startX ||
+                                    creasePos.x + ModServerConfig.GoalieRadius > endX ||
+                                    creasePos.z - ModServerConfig.GoalieRadius < startZ ||
+                                    creasePos.z + ModServerConfig.GoalieRadius > endZ) {
                                     goalieIsInHisCrease = false;
                                 }
 
@@ -1983,7 +1992,7 @@ namespace StatsTooltip {
             public static void Postfix(Collision collision) {
                 try {
                     // If this is not the server or game is not started, do not use the patch.
-                    if (!ServerFunc.IsDedicatedServer() || _paused || GameManager.Instance.Phase != GamePhase.Play || !_logic)
+                    if (!ServerFunc.IsDedicatedServer() || StatsLive.Game.Phase != GamePhase.Play || !_logic)
                         return;
 
                     Player player;
@@ -2003,7 +2012,7 @@ namespace StatsTooltip {
                         player = stick.Player;
                     }
 
-                    string playerSteamId = player.SteamId.Value.Value;
+                    string playerSteamId = player.SteamId;
 
                     // Possession time is now only tracked in OnCollisionEnter (between consecutive touches)
                     // No need to track in OnCollisionStay
@@ -2040,7 +2049,7 @@ namespace StatsTooltip {
                         DateTime now = DateTime.UtcNow;
                         foreach (var kvp in _playersCurrentPuckTouch) {
                             string touchingSteamId = kvp.Key;
-                            Player touchingPlayer = PlayerManager.Instance.GetPlayerBySteamId(touchingSteamId);
+                            Player touchingPlayer = PlayerRegistry.GetPlayerBySteamId(touchingSteamId);
                             if (touchingPlayer != null && touchingPlayer && !PlayerFunc.IsGoalie(touchingPlayer)) {
                                 // Check if this player is actively touching (stopwatch is running and recent)
                                 // If the stopwatch elapsed time is very small, they're actively touching
@@ -2086,10 +2095,10 @@ namespace StatsTooltip {
                                 }
                                 
                                 // Record puck battle for each player involved
-                                Puck battlePuck = PuckManager.Instance?.GetPuck();
+                                Puck battlePuck = PuckRegistry.GetPuck();
                                 if (battlePuck != null) {
                                     Vector3 puckPos = battlePuck.transform.position;
-                                    Vector3 puckVel = battlePuck.GetComponent<Rigidbody>()?.velocity ?? Vector3.zero;
+                                    Vector3 puckVel = battlePuck.GetComponent<Rigidbody>()?.linearVelocity ?? Vector3.zero;
                                     
                                     // Determine team in possession string for override (defending team has possession)
                                     string defendingTeamInPossession = defendingTeam != PlayerTeam.None 
@@ -2097,7 +2106,7 @@ namespace StatsTooltip {
                                         : null;
                                     
                                     foreach (string battleSteamId in playersTouchingPuck) {
-                                        Player battlePlayer = PlayerManager.Instance.GetPlayerBySteamId(battleSteamId);
+                                        Player battlePlayer = PlayerRegistry.GetPlayerBySteamId(battleSteamId);
                                         if (battlePlayer != null && battlePlayer) {
                                             // Determine flag: "defending" if on defending team, "contesting" if on contesting team
                                             string battleFlag = battlePlayer.Team == defendingTeam ? "defending" : "contesting";
@@ -2181,14 +2190,14 @@ namespace StatsTooltip {
             public static void Postfix(Puck __instance, Collision collision) {
                 try {
                     // If this is not the server or game is not started, do not use the patch.
-                    if (!ServerFunc.IsDedicatedServer() || _paused || GameManager.Instance.Phase != GamePhase.Play || !_logic)
+                    if (!ServerFunc.IsDedicatedServer() || StatsLive.Game.Phase != GamePhase.Play || !_logic)
                         return;
 
                     Stick stick = SystemFunc.GetStick(collision.gameObject);
                     if (!stick)
                         return;
 
-                    string playerSteamId = stick.Player.SteamId.Value.Value;
+                    string playerSteamId = stick.Player.SteamId;
                     Player player = stick.Player;
 
                     // Record shot attempts when puck leaves a player's stick (if it meets shot criteria)
@@ -2199,7 +2208,7 @@ namespace StatsTooltip {
                         _lastBlockWasCounted[stick.Player.Team] = false;
                         _savePercDuringGoalProcessed[stick.Player.Team] = false; // new shot cycle — allow next goal to update save%
                         
-                        Puck shotPuck = PuckManager.Instance?.GetPuck();
+                        Puck shotPuck = PuckRegistry.GetPuck();
                         if (player != null && player && shotPuck != null) {
                             Vector3 puckPos = shotPuck.transform.position;
                             Vector3 puckVel = shotPuck.GetComponent<Rigidbody>()?.linearVelocity ?? Vector3.zero;
@@ -2375,7 +2384,7 @@ namespace StatsTooltip {
             [HarmonyPostfix]
             public static void Postfix(PlayerBody __instance, Collision collision) {
                 // If this is not the server or game is not started, do not use the patch.
-                if (!ServerFunc.IsDedicatedServer() || _paused || GameManager.Instance.Phase != GamePhase.Play || !_logic)
+                if (!ServerFunc.IsDedicatedServer() || StatsLive.Game.Phase != GamePhase.Play || !_logic)
                     return;
 
                 try {
@@ -2396,19 +2405,19 @@ namespace StatsTooltip {
                     if (collisionPlayerBody.Player.Team == __instance.Player.Team)
                         return;
 
-                    string collisionPlayerBodySteamId = collisionPlayerBody.Player.SteamId.Value.Value;
+                    string collisionPlayerBodySteamId = collisionPlayerBody.Player.SteamId;
                     if (!_playerIsDown.TryGetValue(collisionPlayerBodySteamId, out bool collisionPlayerBodyIsDown))
                         collisionPlayerBodyIsDown = false;
 
-                    string instancePlayerSteamId = __instance.Player.SteamId.Value.Value;
+                    string instancePlayerSteamId = __instance.Player.SteamId;
 
-                    if (!collisionPlayerBodyIsDown && (collisionPlayerBody.HasFallen || collisionPlayerBody.HasSlipped)) {
+                    if (!collisionPlayerBodyIsDown && (SystemFunc.GetHasFallen(collisionPlayerBody) || SystemFunc.GetHasSlipped(collisionPlayerBody))) {
                         if (_playerIsDown.TryGetValue(collisionPlayerBodySteamId, out bool _))
                             _playerIsDown[collisionPlayerBodySteamId] = true;
                         else
                             _playerIsDown.Add(collisionPlayerBodySteamId, true);
 
-                        if (__instance.Player.PlayerBody.HasFallen || __instance.Player.PlayerBody.HasSlipped) {
+                        if (SystemFunc.GetHasFallen(__instance.Player.PlayerBody) || SystemFunc.GetHasSlipped(__instance.Player.PlayerBody)) {
                             if (_playerIsDown.TryGetValue(instancePlayerSteamId, out bool _))
                                 _playerIsDown[instancePlayerSteamId] = true;
                             else
@@ -2417,10 +2426,10 @@ namespace StatsTooltip {
                             return;
                         }
 
-                        ProcessHit(__instance.Player.SteamId.Value.Value, collisionPlayerBody.Player.SteamId.Value.Value);
+                        ProcessHit(__instance.Player.SteamId, collisionPlayerBody.Player.SteamId);
                     }
 
-                    if (__instance.Player.PlayerBody.HasFallen || __instance.Player.PlayerBody.HasSlipped) {
+                    if (SystemFunc.GetHasFallen(__instance.Player.PlayerBody) || SystemFunc.GetHasSlipped(__instance.Player.PlayerBody)) {
                         if (_playerIsDown.TryGetValue(instancePlayerSteamId, out bool _))
                             _playerIsDown[instancePlayerSteamId] = true;
                         else
@@ -2439,16 +2448,16 @@ namespace StatsTooltip {
         /// <summary>
         /// Class that patches the OnStandUp event from PlayerBodyV2.
         /// </summary>
-        [HarmonyPatch(typeof(PlayerBody), nameof(PlayerBody.OnStandUp))]
+        [HarmonyPatch(typeof(PlayerBody), "StandUp")]
         public class PlayerBodyV2_OnStandUp_Patch {
             [HarmonyPostfix]
             public static void Postfix(PlayerBody __instance) {
                 // If this is not the server or game is not started, do not use the patch.
-                if (!ServerFunc.IsDedicatedServer() || _paused || GameManager.Instance.Phase != GamePhase.Play || !_logic)
+                if (!ServerFunc.IsDedicatedServer() || StatsLive.Game.Phase != GamePhase.Play || !_logic)
                     return;
 
                 try {
-                    string playerSteamId = __instance.Player.SteamId.Value.Value;
+                    string playerSteamId = __instance.Player.SteamId;
                     if (_playerIsDown.TryGetValue(playerSteamId, out bool _))
                         _playerIsDown[playerSteamId] = false;
                     else
@@ -2533,7 +2542,7 @@ namespace StatsTooltip {
                                     string gameReferenceId = !string.IsNullOrEmpty(_currentGameReferenceId) ? _currentGameReferenceId : DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");
                                     string sanitizedFileHeader = StripHtmlTags(ModServerConfig.FileHeaderName);
                                     string fullFileName = $"{sanitizedFileHeader}_{gameReferenceId}_stats";
-                                    NetworkBehaviourSingleton<ChatManager>.Instance.Server_BroadcastChatMessage($"Game ended. Stats exported - {fullFileName}");
+                                    StatsLive.Chat.Server_BroadcastChatMessage($"Game ended. Stats exported - {fullFileName}");
                                 } else {
                                     if (ModServerConfig.EnableExportLimit) {
                                         Logging.Log($"GameOver->FaceOff safety net: export skipped — {uniquePlayerCount} unique players (need 8+), {eventCount} events (need 300+)", ModServerConfig);
@@ -2638,8 +2647,8 @@ namespace StatsTooltip {
 
                                     ExportGameStats(forceExport: false);
 
-                                    // Announce unconditionally — no GameManager.Instance null-check here.
-                                    // Previously this broadcast was wrapped in `if (GameManager.Instance != null)`,
+                                    // Announce unconditionally — no StatsLive.Game null-check here.
+                                    // Previously this broadcast was wrapped in `if (StatsLive.Game != null)`,
                                     // which silently swallowed the message whenever GameManager was null at the
                                     // GameOver → Warmup transition (files were written to disk but no chat fired).
                                     // ChatManager is all that's needed for a broadcast; GameManager is irrelevant.
@@ -2649,7 +2658,7 @@ namespace StatsTooltip {
                                     string sanitizedFileHeader = StripHtmlTags(ModServerConfig.FileHeaderName);
                                     string fullFileName = $"{sanitizedFileHeader}_{gameReferenceId}_stats";
                                     string endedMsg = cameFromGameOver ? "Game ended." : "Game ended early.";
-                                    NetworkBehaviourSingleton<ChatManager>.Instance.Server_BroadcastChatMessage($"{endedMsg} Stats exported - {fullFileName}");
+                                    StatsLive.Chat.Server_BroadcastChatMessage($"{endedMsg} Stats exported - {fullFileName}");
                                 } else {
                                     if (ModServerConfig.EnableExportLimit) {
                                         Logging.Log($"Warmup fallback export (from {_lastRecordedPhase}) - Export skipped: {uniquePlayerCount} unique players (need 8+), {eventCount} events (need 300+)", ModServerConfig);
@@ -2909,14 +2918,14 @@ namespace StatsTooltip {
                         catch { } // Shootout goal or something, so no GWG.
 
                         Dictionary<string, double> starPoints = new Dictionary<string, double>();
-                        foreach (Player player in PlayerManager.Instance.GetPlayers()) {
+                        foreach (Player player in PlayerRegistry.GetPlayers().ToList()) {
                             if (player == null || !player)
                                 continue;
 
-                            string steamId = player.SteamId.Value.Value;
+                            string steamId = player.SteamId;
                             starPoints.Add(steamId, 0);
 
-                            double gwgModifier = gwgSteamId == player.SteamId.Value.Value ? 0.5d : 0;
+                            double gwgModifier = gwgSteamId == player.SteamId ? 0.5d : 0;
                             double teamModifier = winningTeam == player.Team ? 1.1d : 1d;
 
                             if (PlayerFunc.IsGoalie(player)) {
@@ -2945,8 +2954,8 @@ namespace StatsTooltip {
                                     starPoints[steamId] += ((double)passes) * 2.5d;
 
                                 starPoints[steamId] += GOALIE_GOAL_MODIFIER * gwgModifier;
-                                starPoints[steamId] += ((double)player.Goals.Value) * GOALIE_GOAL_MODIFIER;
-                                starPoints[steamId] += ((double)player.Assists.Value) * GOALIE_ASSIST_MODIFIER;
+                                starPoints[steamId] += ((double)player.Goals) * GOALIE_GOAL_MODIFIER;
+                                starPoints[steamId] += ((double)player.Assists) * GOALIE_ASSIST_MODIFIER;
                             }
                             else {
                                 if (_sog.TryGetValue(steamId, out int shots)) {
@@ -2963,8 +2972,8 @@ namespace StatsTooltip {
                                 const double SKATER_ASSIST_MODIFIER = 30d;
 
                                 starPoints[steamId] += SKATER_GOAL_MODIFIER * gwgModifier;
-                                starPoints[steamId] += ((double)player.Goals.Value) * SKATER_GOAL_MODIFIER;
-                                starPoints[steamId] += ((double)player.Assists.Value) * SKATER_ASSIST_MODIFIER;
+                                starPoints[steamId] += ((double)player.Goals) * SKATER_GOAL_MODIFIER;
+                                starPoints[steamId] += ((double)player.Assists) * SKATER_ASSIST_MODIFIER;
                             }
 
                             // Updated skater stat multipliers
@@ -3008,16 +3017,16 @@ namespace StatsTooltip {
                         var starParts = new List<string>();
                         foreach (KeyValuePair<int, string> star in _stars.OrderBy(x => x.Key)) {
                             if (!string.IsNullOrEmpty(star.Value)) {
-                                Player player = PlayerManager.Instance.GetPlayerBySteamId(star.Value);
+                                Player player = PlayerRegistry.GetPlayerBySteamId(star.Value);
                                 if (player != null && player) {
-                                    starParts.Add($"{GetStarMedalGlyph(star.Key)} {player.Username.Value}");
+                                    starParts.Add($"{GetStarMedalGlyph(star.Key)} {player.Username}");
                                 }
                                 SafeSendDataToAll(STAR, $"{star.Value};{star.Key}");
                                 LogStar(star.Value, star.Key);
                             }
                         }
                         if (starParts.Count > 0)
-                            NetworkBehaviourSingleton<ChatManager>.Instance.Server_BroadcastChatMessage(string.Join(", ", starParts));
+                            StatsLive.Chat.Server_BroadcastChatMessage(string.Join(", ", starParts));
 
                         // Mark phase immediately so repeated GameOver ticks are ignored even if the export block throws.
                         _lastRecordedPhase = phase;
@@ -3059,7 +3068,7 @@ namespace StatsTooltip {
                             string gameReferenceId = !string.IsNullOrEmpty(_currentGameReferenceId) ? _currentGameReferenceId : DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");
                             string sanitizedFileHeader = StripHtmlTags(ModServerConfig.FileHeaderName);
                             string fullFileName = $"{sanitizedFileHeader}_{gameReferenceId}_stats";
-                            NetworkBehaviourSingleton<ChatManager>.Instance.Server_BroadcastChatMessage($"Game ended. Stats exported - {fullFileName}");
+                            StatsLive.Chat.Server_BroadcastChatMessage($"Game ended. Stats exported - {fullFileName}");
                         }
                         else {
                             if (ModServerConfig.EnableExportLimit) {
@@ -3085,7 +3094,7 @@ namespace StatsTooltip {
                 if (!chatMessage.SteamID.HasValue)
                     return;
 
-                string steamId = chatMessage.SteamID.Value.Value;
+                string steamId = chatMessage.SteamID.Value.ToString();
                 if (string.IsNullOrEmpty(steamId) || !_stars.Values.Contains(steamId))
                     return;
 
@@ -3164,6 +3173,12 @@ namespace StatsTooltip {
                     if (t.GetProperty(propName, flags) == null)
                         missingTargets.Add($"{t.FullName}.{propName} (property)");
                 }
+                void CheckField(Type t, string fieldName) {
+                    if (t == null) { missingTargets.Add($"(null type).{fieldName}"); return; }
+                    var flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                    if (t.GetField(fieldName, flags) == null)
+                        missingTargets.Add($"{t.FullName}.{fieldName} (field)");
+                }
                 // Puck collision callbacks
                 CheckMethod(typeof(Puck), "OnCollisionEnter");
                 CheckMethod(typeof(Puck), "OnCollisionStay");
@@ -3172,6 +3187,14 @@ namespace StatsTooltip {
                 CheckProp(typeof(Puck), "IsTouchingStick");
                 // PlayerBody collision
                 CheckMethod(typeof(PlayerBody), "OnCollisionEnter");
+                CheckProp(typeof(PlayerBody), "HasFallen");
+                CheckMethod(typeof(PuckManager), "SpawnPuck");
+                CheckMethod(typeof(PlayerBody), "StandUp");
+                CheckMethod(typeof(UIScoreboard), "Render");
+                CheckMethod(typeof(GameManager), "Server_NotifyGoalScoredRpc");
+                CheckMethod(typeof(GameManager), "Server_Tick");
+                CheckMethod(typeof(UIChat), "GetChatMessagePrefix");
+                CheckField(typeof(PlayerBody), "HasSlipped");
 
                 if (missingTargets.Count > 0) {
                     string missingReport = string.Join("\n", missingTargets.Select(m => "  MISSING: " + m));
@@ -3251,8 +3274,8 @@ namespace StatsTooltip {
                     // Derive FileHeaderName from the server name, unless admin has opted into a custom name.
                     // Format: "[Bracket Tag] | League Name | City"  →  second pipe-segment used (e.g. "PHL_Official_#")
                     try {
-                        if (ServerManager.Instance != null && !ModServerConfig.UseCustomFileHeaderName) {
-                            string serverName = ServerManager.Instance.Server.Value.Name.Value;
+                        if (!ModServerConfig.UseCustomFileHeaderName) {
+                            string serverName = StatsLive.ServerName;
                             if (!string.IsNullOrEmpty(serverName)) {
                                 string[] segments = serverName.Split('|');
                                 if (segments.Length >= 2) {
@@ -3309,6 +3332,7 @@ namespace StatsTooltip {
                 }
 
                 Logging.Log("Subscribing to events.", ModServerConfig, true);
+                StatsLive.StartGameEvents();
 #if DEBUG_MODE
                 DebugTrace.Write("LIFECYCLE", "Subscribing to EventManager events...");
 #endif
@@ -3319,10 +3343,18 @@ namespace StatsTooltip {
                     SubscribeEvent("Event_Everyone_OnPlayerGameStateChanged",Event_OnPlayerRoleChanged);
                     SubscribeEvent("Event_Everyone_OnGameStateChanged",      Event_Everyone_OnGameStateChanged);
                     SubscribeEvent(Codebase.Constants.STATS_MOD_NAME,       Event_OnStatsTrigger);
-                    SubscribeEvent(Codebase.Constants.RULESET_MOD_NAME,     Event_OnRulesetTrigger);
+                    DalfClientVersionHub.Start(
+                        DalfClientVersionHub.PriorityStats,
+                        DalfClientVersionHub.KeyStats,
+                        "Stats Tooltip",
+                        COMPATIBLE_CLIENT_VERSION);
                 }
                 else {
                     SubscribeEvent("Event_OnClientStopped", Event_Client_OnClientStopped);
+                    // The scoreboard only renders while it is open. Announce the version
+                    // as soon as we are connected so the server hub does not call a
+                    // running mod "missing".
+                    ClientVersionAnnounceHost.Ensure();
                 }
 
                 _harmonyPatched = true;
@@ -3349,7 +3381,7 @@ namespace StatsTooltip {
         /// </summary>
         private static void SubscribeEvent(string eventName, Action<Dictionary<string, object>> handler) {
             try {
-                EventManager.AddEventListener(eventName, handler);
+                ModEventBus.AddEventListener(eventName, handler);
                 Logging.Log($"  Subscribed: {eventName}", ModServerConfig, true);
 #if DEBUG_MODE
                 DebugTrace.Write("LIFECYCLE", $"  Event OK: {eventName}");
@@ -3376,24 +3408,26 @@ namespace StatsTooltip {
                 Logging.Log($"Disabling...", ModServerConfig, true);
 
                 Logging.Log("Unsubscribing from events.", ModServerConfig, true);
+                StatsLive.StopGameEvents();
                 NetworkCommunication.RemoveFromNotLogList(DATA_NAMES_TO_IGNORE);
                 if (ServerFunc.IsDedicatedServer()) {
-                    EventManager.RemoveEventListener("Event_Everyone_OnClientConnected", Event_OnClientConnected);
-                    EventManager.RemoveEventListener("Event_Everyone_OnClientDisconnected", Event_OnClientDisconnected);
-                    EventManager.RemoveEventListener("Event_Everyone_OnPlayerGameStateChanged", Event_OnPlayerRoleChanged);
-                    EventManager.RemoveEventListener("Event_Everyone_OnGameStateChanged", Event_Everyone_OnGameStateChanged);
-                    EventManager.RemoveEventListener(Codebase.Constants.STATS_MOD_NAME, Event_OnStatsTrigger);
-                    EventManager.RemoveEventListener(Codebase.Constants.RULESET_MOD_NAME, Event_OnRulesetTrigger);
+                    ModEventBus.RemoveEventListener("Event_Everyone_OnClientConnected", Event_OnClientConnected);
+                    ModEventBus.RemoveEventListener("Event_Everyone_OnClientDisconnected", Event_OnClientDisconnected);
+                    ModEventBus.RemoveEventListener("Event_Everyone_OnPlayerGameStateChanged", Event_OnPlayerRoleChanged);
+                    ModEventBus.RemoveEventListener("Event_Everyone_OnGameStateChanged", Event_Everyone_OnGameStateChanged);
+                    ModEventBus.RemoveEventListener(Codebase.Constants.STATS_MOD_NAME, Event_OnStatsTrigger);
                     NetworkManager.Singleton?.CustomMessagingManager?.UnregisterNamedMessageHandler(Constants.FROM_CLIENT_TO_SERVER);
+                    DalfClientVersionHub.Stop();
                 }
                 else {
-                    EventManager.RemoveEventListener("Event_OnClientStopped", Event_Client_OnClientStopped);
+                    ModEventBus.RemoveEventListener("Event_OnClientStopped", Event_Client_OnClientStopped);
                     Event_Client_OnClientStopped(new Dictionary<string, object>());
                     NetworkManager.Singleton?.CustomMessagingManager?.UnregisterNamedMessageHandler(Constants.FROM_SERVER_TO_CLIENT);
+                    ClientVersionAnnounceHost.DestroyHost();
                 }
 
                 _hasRegisteredWithNamedMessageHandler = false;
-                _rulesetModEnabled = null;
+                _clientMessagingManager = null;
                 _serverHasResponded = false;
                 _askServerForStartupDataCount = 0;
 
@@ -3468,23 +3502,6 @@ namespace StatsTooltip {
             }
         }
 
-        public static void Event_OnRulesetTrigger(Dictionary<string, object> message) {
-            try {
-                foreach (KeyValuePair<string, object> kvp in message) {
-                    string value = (string)kvp.Value;
-
-                    switch (kvp.Key) {
-                        case Codebase.Constants.PAUSE:
-                            _paused = bool.Parse(value);
-                            break;
-                    }
-                }
-            }
-            catch (Exception ex) {
-                Logging.LogError($"Error in {nameof(Event_OnRulesetTrigger)}.\n{ex}", ModServerConfig);
-            }
-        }
-
         /// <summary>
         /// Method called when a client has connected (joined a server) on the server-side.
         /// Used to set server-sided stuff after the game has loaded.
@@ -3500,8 +3517,8 @@ namespace StatsTooltip {
                 Server_RegisterNamedMessageHandler();
 
                 ulong clientId = (ulong)message["clientId"];
-                Player connectedPlayer = PlayerManager.Instance.GetPlayerByClientId(clientId);
-                string clientSteamId = connectedPlayer?.SteamId.Value.Value ?? "";
+                Player connectedPlayer = PlayerRegistry.GetPlayerByClientId(clientId);
+                string clientSteamId = connectedPlayer?.SteamId ?? "";
                 try {
                     _players_ClientId_SteamId.Add(clientId, "");
                 }
@@ -3512,8 +3529,6 @@ namespace StatsTooltip {
 
                 // Send the required client version so the client can compare and notify the user if outdated
                 NetworkCommunication.SendData(Constants.MOD_NAME + "_" + nameof(MOD_VERSION), COMPATIBLE_CLIENT_VERSION, clientId, Constants.FROM_SERVER_TO_CLIENT, ModServerConfig);
-
-                CheckForRulesetMod();
             }
             catch (Exception ex) {
                 Logging.LogError($"Error in {nameof(Event_OnClientConnected)}.\n{ex}", ModServerConfig);
@@ -3568,6 +3583,7 @@ namespace StatsTooltip {
             //Logging.Log("Event_OnClientStopped", _clientConfig);
 
             try {
+                StopClientClockExportLoop();
                 ModServerConfig = new ModServerConfig();
 
                 _serverHasResponded = false;
@@ -3616,9 +3632,9 @@ namespace StatsTooltip {
             Dictionary<ulong, string> players_ClientId_SteamId_ToChange = new Dictionary<ulong, string>();
             foreach (var kvp in _players_ClientId_SteamId) {
                 if (string.IsNullOrEmpty(kvp.Value)) {
-                    Player p = PlayerManager.Instance.GetPlayerByClientId(kvp.Key);
+                    Player p = PlayerRegistry.GetPlayerByClientId(kvp.Key);
                     if (p != null)
-                        players_ClientId_SteamId_ToChange.Add(kvp.Key, p.SteamId.Value.Value);
+                        players_ClientId_SteamId_ToChange.Add(kvp.Key, p.SteamId);
                 }
             }
 
@@ -3628,28 +3644,13 @@ namespace StatsTooltip {
                     Logging.Log($"Added clientId {kvp.Key} linked to Steam Id {kvp.Value}.", ModServerConfig);
                 }
 
-                // Fire any pending version-mismatch broadcast now that the player's name is populated.
-                if (_pendingVersionMismatch.TryGetValue(kvp.Key, out string pendingClientVersion)) {
+                if (_pendingVersionMismatch.TryGetValue(kvp.Key, out string pendingClientVersion))
                     _pendingVersionMismatch.Remove(kvp.Key);
-                    if (IsClientModVersionOutdated(pendingClientVersion, COMPATIBLE_CLIENT_VERSION)) {
-                        try {
-                            Player outdatedPlayer = PlayerManager.Instance?.GetPlayerByClientId(kvp.Key);
-                            string outdatedName = (outdatedPlayer != null && !string.IsNullOrEmpty(outdatedPlayer.Username.Value.Value))
-                                ? outdatedPlayer.Username.Value.Value
-                                : $"Client {kvp.Key}";
-                            string clientVersionDisplay = pendingClientVersion == "1" ? "unknown/legacy" : $"v{pendingClientVersion}";
-                            NetworkBehaviourSingleton<ChatManager>.Instance?.Server_BroadcastChatMessage(
-                                $"{outdatedName} has an outdated stats mod! ({clientVersionDisplay}, server expects v{COMPATIBLE_CLIENT_VERSION})");
-                        } catch (Exception broadcastEx) {
-                            Logging.LogError($"Error broadcasting deferred version mismatch for clientId={kvp.Key}: {broadcastEx.Message}", ModServerConfig);
-                        }
-                    }
-                }
             }
 
             Player player = (Player)message["player"];
 
-            string playerSteamId = player.SteamId.Value.Value;
+            string playerSteamId = player.SteamId;
 
             if (string.IsNullOrEmpty(playerSteamId))
                 return;
@@ -3693,16 +3694,16 @@ namespace StatsTooltip {
             LogHit(hitterSteamId, _hits[hitterSteamId]);
 
             // Record play-by-play events: success for hitter, failure for hittee
-            Player hitter = PlayerManager.Instance.GetPlayerBySteamId(hitterSteamId);
-            Player hittee = PlayerManager.Instance.GetPlayerBySteamId(hitteeSteamId);
+            Player hitter = PlayerRegistry.GetPlayerBySteamId(hitterSteamId);
+            Player hittee = PlayerRegistry.GetPlayerBySteamId(hitteeSteamId);
             if (hitter != null && hitter) {
                 Vector3 playerPos = hitter.transform.position;
-                Vector3 playerVel = hitter.GetComponent<Rigidbody>()?.velocity ?? Vector3.zero;
+                Vector3 playerVel = hitter.GetComponent<Rigidbody>()?.linearVelocity ?? Vector3.zero;
                 RecordPlayByPlayEventInternal(PlayByPlayEventType.Hit, hitter, playerPos, playerVel, "successful");
             }
             if (hittee != null && hittee) {
                 Vector3 playerPos = hittee.transform.position;
-                Vector3 playerVel = hittee.GetComponent<Rigidbody>()?.velocity ?? Vector3.zero;
+                Vector3 playerVel = hittee.GetComponent<Rigidbody>()?.linearVelocity ?? Vector3.zero;
                 RecordPlayByPlayEventInternal(PlayByPlayEventType.Hit, hittee, playerPos, playerVel, "failed");
             }
         }
@@ -3766,11 +3767,11 @@ namespace StatsTooltip {
             }
 
             // Record play-by-play event as part of unified tracking
-            Player blocker = PlayerManager.Instance.GetPlayerBySteamId(blockerSteamId);
-            Puck blockPuck = PuckManager.Instance?.GetPuck();
+            Player blocker = PlayerRegistry.GetPlayerBySteamId(blockerSteamId);
+            Puck blockPuck = PuckRegistry.GetPuck();
             if (blocker != null && blocker && blockPuck != null) {
                 Vector3 puckPos = blockPuck.transform.position;
-                Vector3 puckVel = blockPuck.GetComponent<Rigidbody>()?.velocity ?? Vector3.zero;
+                Vector3 puckVel = blockPuck.GetComponent<Rigidbody>()?.linearVelocity ?? Vector3.zero;
                 // Use the block game time when the block check was set up, not current time
                 // This ensures the block event is recorded at the correct time, not when processing happens
                 float gameTimeToUse = blockGameTime > 0f ? blockGameTime : GetCurrentGameTime();
@@ -3804,7 +3805,7 @@ namespace StatsTooltip {
             LogTakeaways(takeawaySteamId, _takeaways[takeawaySteamId]);
             
             // Track team takeaway stat
-            Player takeawayPlayer = PlayerManager.Instance.GetPlayerBySteamId(takeawaySteamId);
+            Player takeawayPlayer = PlayerRegistry.GetPlayerBySteamId(takeawaySteamId);
             if (takeawayPlayer != null && takeawayPlayer) {
                 PlayerTeam playerTeam = takeawayPlayer.Team;
                 if (!_teamTakeaways.TryGetValue(playerTeam, out int _))
@@ -3830,7 +3831,7 @@ namespace StatsTooltip {
             // This ensures zone exits/entries are detected even if touches are spaced out
             if (player != null && player && puck != null) {
                 Vector3 puckPos = puck.transform.position;
-                Vector3 puckVel = puck.GetComponent<Rigidbody>()?.velocity ?? Vector3.zero;
+                Vector3 puckVel = puck.GetComponent<Rigidbody>()?.linearVelocity ?? Vector3.zero;
                 
                 // Determine current zone (for tracking purposes only - flags added retroactively)
                 EventZone currentZone = DetermineEventZone(puckPos, player.Team);
@@ -3867,7 +3868,7 @@ namespace StatsTooltip {
                                 _lastEvent.Outcome = "successful";
                                 
                                 // Get passer for stats tracking
-                                Player passer = PlayerManager.Instance.GetPlayerBySteamId(passerSteamId);
+                                Player passer = PlayerRegistry.GetPlayerBySteamId(passerSteamId);
                                 
                                 // Update passer stats
                                 if (!_passes.TryGetValue(passerSteamId, out int _))
@@ -3935,6 +3936,7 @@ namespace StatsTooltip {
         /// <param name="playerTeam">The team taking the shot</param>
         /// <returns>"HomePlate" if in home plate region, "Outside" otherwise</returns>
         private static string DetermineShotFlag(Vector3 position, PlayerTeam playerTeam) {
+            position = RinkSpace.ToLocal(position);
             float x = position.x;
             float z = position.z; // In Unity, z is the length axis (equivalent to Y in the diagram)
             
@@ -4126,7 +4128,7 @@ namespace StatsTooltip {
                 if (previousTeam == PlayerTeam.None || previousTeam == player.Team)
                     return; // No possession change or same team
                 
-                string currentPlayerSteamId = player.SteamId.Value.Value;
+                string currentPlayerSteamId = player.SteamId;
                 
                 // Find the first successful touch from the new team (the takeaway player)
                 // Look for the first event from the new team in the current possession (excluding hits)
@@ -4351,13 +4353,13 @@ namespace StatsTooltip {
                     ProcessTurnovers(turnoverSteamId);
                     
                     // Record play-by-play events simultaneously (paired events)
-                    Player takeawayPlayer = PlayerManager.Instance.GetPlayerBySteamId(takeawaySteamId);
-                    Player turnoverPlayer = PlayerManager.Instance.GetPlayerBySteamId(turnoverSteamId);
-                    Puck pairedPuck = PuckManager.Instance?.GetPuck();
+                    Player takeawayPlayer = PlayerRegistry.GetPlayerBySteamId(takeawaySteamId);
+                    Player turnoverPlayer = PlayerRegistry.GetPlayerBySteamId(turnoverSteamId);
+                    Puck pairedPuck = PuckRegistry.GetPuck();
                     
                     if (takeawayPlayer != null && takeawayPlayer && turnoverPlayer != null && turnoverPlayer && pairedPuck != null) {
                         Vector3 puckPos = pairedPuck.transform.position;
-                        Vector3 puckVel = pairedPuck.GetComponent<Rigidbody>()?.velocity ?? Vector3.zero;
+                        Vector3 puckVel = pairedPuck.GetComponent<Rigidbody>()?.linearVelocity ?? Vector3.zero;
                         
                         // Use the team of each player directly - takeaway player's team (new team), turnover player's team (old team)
                         string takeawayTeamInPossession = (takeawayPlayer.Team == PlayerTeam.Blue ? "Blue" : "Red");
@@ -4411,7 +4413,7 @@ namespace StatsTooltip {
             LogTurnovers(turnoverSteamId, _turnovers[turnoverSteamId]);
             
             // Track team turnover stat
-            Player turnoverPlayer = PlayerManager.Instance.GetPlayerBySteamId(turnoverSteamId);
+            Player turnoverPlayer = PlayerRegistry.GetPlayerBySteamId(turnoverSteamId);
             if (turnoverPlayer != null && turnoverPlayer) {
                 PlayerTeam playerTeam = turnoverPlayer.Team;
                 if (!_teamTurnovers.TryGetValue(playerTeam, out int _))
@@ -4456,7 +4458,7 @@ namespace StatsTooltip {
                 }
                 
                 // Decrement team turnover stat
-                Player player = PlayerManager.Instance.GetPlayerBySteamId(playerSteamId);
+                Player player = PlayerRegistry.GetPlayerBySteamId(playerSteamId);
                 if (player != null && player) {
                     PlayerTeam playerTeam = player.Team;
                     if (_teamTurnovers.TryGetValue(playerTeam, out int teamTurnoverCount) && teamTurnoverCount > 0) {
@@ -4474,7 +4476,7 @@ namespace StatsTooltip {
                     }
                     
                     // Decrement team takeaway stat
-                    Player takeawayPlayer = PlayerManager.Instance.GetPlayerBySteamId(takeawaySteamId);
+                    Player takeawayPlayer = PlayerRegistry.GetPlayerBySteamId(takeawaySteamId);
                     if (takeawayPlayer != null && takeawayPlayer) {
                         PlayerTeam takeawayTeam = takeawayPlayer.Team;
                         if (_teamTakeaways.TryGetValue(takeawayTeam, out int teamTakeawayCount) && teamTakeawayCount > 0) {
@@ -4656,14 +4658,14 @@ namespace StatsTooltip {
                 
                 // Filter out goalies - only count skaters
                 foreach (string steamId in scoringTeamSkaters.ToList()) {
-                    Player player = PlayerManager.Instance?.GetPlayerBySteamId(steamId);
+                    Player player = PlayerRegistry.GetPlayerBySteamId(steamId);
                     if (player != null && player && PlayerFunc.IsGoalie(player)) {
                         scoringTeamSkaters.Remove(steamId);
                     }
                 }
                 
                 foreach (string steamId in opposingTeamSkaters.ToList()) {
-                    Player player = PlayerManager.Instance?.GetPlayerBySteamId(steamId);
+                    Player player = PlayerRegistry.GetPlayerBySteamId(steamId);
                     if (player != null && player && PlayerFunc.IsGoalie(player)) {
                         opposingTeamSkaters.Remove(steamId);
                     }
@@ -4705,7 +4707,7 @@ namespace StatsTooltip {
             QueueStatUpdate(Codebase.Constants.PUCK_BATTLE_WINS + winnerSteamId, _puckBattleWins[winnerSteamId].ToString());
             
             // Track team stat
-            Player winnerPlayer = PlayerManager.Instance.GetPlayerBySteamId(winnerSteamId);
+            Player winnerPlayer = PlayerRegistry.GetPlayerBySteamId(winnerSteamId);
             if (winnerPlayer != null && winnerPlayer && !PlayerFunc.IsGoalie(winnerPlayer)) {
                 PlayerTeam winnerTeam = winnerPlayer.Team;
                 if (!_teamPuckBattleWins.TryGetValue(winnerTeam, out int _))
@@ -4728,13 +4730,74 @@ namespace StatsTooltip {
             QueueStatUpdate(Codebase.Constants.PUCK_BATTLE_LOSSES + loserSteamId, _puckBattleLosses[loserSteamId].ToString());
             
             // Track team stat
-            Player loserPlayer = PlayerManager.Instance.GetPlayerBySteamId(loserSteamId);
+            Player loserPlayer = PlayerRegistry.GetPlayerBySteamId(loserSteamId);
             if (loserPlayer != null && loserPlayer && !PlayerFunc.IsGoalie(loserPlayer)) {
                 PlayerTeam loserTeam = loserPlayer.Team;
                 if (!_teamPuckBattleLosses.TryGetValue(loserTeam, out int _))
                     _teamPuckBattleLosses.Add(loserTeam, 0);
                 _teamPuckBattleLosses[loserTeam] += 1;
                 QueueStatUpdate(Codebase.Constants.TEAM_PUCK_BATTLE_LOSSES + loserTeam.ToString(), _teamPuckBattleLosses[loserTeam].ToString());
+            }
+        }
+
+        /// <summary>
+        /// Tell the server which Stats build this client is running. UIScoreboard.Render
+        /// does not run until the scoreboard is open, and the version hub marks the mod
+        /// missing after 22 seconds with no report.
+        /// </summary>
+        private static void EnsureClientHandshake() {
+            if (ServerFunc.IsDedicatedServer())
+                return;
+
+            NetworkManager network = NetworkManager.Singleton;
+            if (network?.CustomMessagingManager == null || !network.IsConnectedClient)
+                return;
+
+            // Netcode builds a new CustomMessagingManager per session, so a handler
+            // registered before connecting is lost and server replies are dropped.
+            if (!_hasRegisteredWithNamedMessageHandler || !ReferenceEquals(_clientMessagingManager, network.CustomMessagingManager)) {
+                network.CustomMessagingManager.RegisterNamedMessageHandler(Constants.FROM_SERVER_TO_CLIENT, ReceiveData);
+                _clientMessagingManager = network.CustomMessagingManager;
+                _hasRegisteredWithNamedMessageHandler = true;
+            }
+
+            // A server version push must not count as the client having checked in.
+            bool needAnnounce = _askServerForStartupDataCount == 0 || !_serverHasResponded;
+            if (!needAnnounce)
+                return;
+            if (_askServerForStartupDataCount >= 10)
+                return;
+
+            DateTime now = DateTime.UtcNow;
+            if (_lastDateTimeAskStartupData + TimeSpan.FromSeconds(1) >= now)
+                return;
+
+            _lastDateTimeAskStartupData = now;
+            _askServerForStartupDataCount++;
+            NetworkCommunication.SendData(Constants.ASK_SERVER_FOR_STARTUP_DATA, MOD_VERSION, NetworkManager.ServerClientId, Constants.FROM_CLIENT_TO_SERVER, _clientConfig);
+        }
+
+        private sealed class ClientVersionAnnounceHost : MonoBehaviour {
+            private static ClientVersionAnnounceHost _instance;
+
+            internal static void Ensure() {
+                if (_instance != null)
+                    return;
+                var go = new GameObject("StatsClientVersionAnnounce");
+                UnityEngine.Object.DontDestroyOnLoad(go);
+                go.hideFlags = HideFlags.HideAndDontSave;
+                _instance = go.AddComponent<ClientVersionAnnounceHost>();
+            }
+
+            internal static void DestroyHost() {
+                if (_instance == null)
+                    return;
+                UnityEngine.Object.Destroy(_instance.gameObject);
+                _instance = null;
+            }
+
+            private void Update() {
+                EnsureClientHandshake();
             }
         }
 
@@ -4745,15 +4808,6 @@ namespace StatsTooltip {
 
                 _hasRegisteredWithNamedMessageHandler = true;
             }
-        }
-
-        private static void CheckForRulesetMod() {
-            if (_rulesetModEnabled != null && (bool)_rulesetModEnabled)
-                return;
-
-            _rulesetModEnabled = ModManager.GetModById("3501446576") != null ||
-                                 ModManager.GetModById("3500559233") != null;
-            Logging.Log($"Ruleset mod is enabled : {_rulesetModEnabled}.", ModServerConfig, true);
         }
 
         /// <summary>
@@ -4789,8 +4843,8 @@ namespace StatsTooltip {
 #endif
                         // Always activate the mod regardless of version — outdated clients still get
                         // partial functionality. A mismatch just shows an in-chat update nudge.
-                        if (MonoBehaviourSingleton<UIManager>.Instance.Scoreboard != null) {
-                            VisualElement scoreboardContainer = SystemFunc.GetPrivateField<VisualElement>(typeof(UIScoreboard), MonoBehaviourSingleton<UIManager>.Instance.Scoreboard, "scoreboard");
+                        if (StatsLive.Scoreboard != null) {
+                            VisualElement scoreboardContainer = SystemFunc.GetPrivateField<VisualElement>(typeof(UIScoreboard), StatsLive.Scoreboard, "scoreboard");
 #if DEBUG_MODE
                             DebugTrace.Write("NETWORK", $"Scoreboard init: scoreboardContainer={scoreboardContainer != null} headerAlreadySet={_hasUpdatedUIScoreboard.Contains("header")} teamTooltipCount={_teamTooltips.Count}");
 #endif
@@ -4817,9 +4871,9 @@ namespace StatsTooltip {
                         if (dataStr != "1")
                             break;
                         try {
-                            Player outdatedPlayer = PlayerManager.Instance.GetPlayerByClientId(clientId);
-                            if (outdatedPlayer != null && !string.IsNullOrEmpty(outdatedPlayer.Username.Value.Value))
-                                Logging.Log($"Client {clientId} ({outdatedPlayer.Username.Value.Value}) has outdated Stats mod — ignoring kick request.", ModServerConfig);
+                            Player outdatedPlayer = PlayerRegistry.GetPlayerByClientId(clientId);
+                            if (outdatedPlayer != null && !string.IsNullOrEmpty(outdatedPlayer.Username))
+                                Logging.Log($"Client {clientId} ({outdatedPlayer.Username}) has outdated Stats mod — ignoring kick request.", ModServerConfig);
                         } catch { }
                         break;
 
@@ -4838,18 +4892,11 @@ namespace StatsTooltip {
                         else
                             _clientReportedModVersions.Add(clientId, dataStr);
 
-                        // Version mismatch — defer the broadcast until Event_OnPlayerRoleChanged where
-                        // the player's Username is guaranteed to be populated.
-                        // Skip when the client is on a newer build than this server (outdated server, not outdated client).
-                        if (IsClientModVersionOutdated(dataStr, COMPATIBLE_CLIENT_VERSION)) {
-                            try {
-                                if (_pendingVersionMismatch.ContainsKey(clientId))
-                                    _pendingVersionMismatch.Remove(clientId);
-                                _pendingVersionMismatch.Add(clientId, dataStr);
-                            } catch (Exception versionEx) {
-                                Logging.LogError($"Error queuing version mismatch for clientId={clientId}: {versionEx.Message}", ModServerConfig);
-                            }
-                        }
+                        DalfClientVersionHub.Report(
+                            clientId,
+                            DalfClientVersionHub.KeyStats,
+                            dataStr,
+                            IsClientModVersionOutdated(dataStr, COMPATIBLE_CLIENT_VERSION));
 
                         if (_sog.Count != 0) {
                             string batchSOG = "";
@@ -5798,7 +5845,7 @@ namespace StatsTooltip {
 
             if (_sog.TryGetValue(playerSteamId, out int _)) {
                 _sog[playerSteamId] = sog;
-                Player currentPlayer = PlayerManager.Instance.GetPlayerBySteamId(playerSteamId);
+                Player currentPlayer = PlayerRegistry.GetPlayerBySteamId(playerSteamId);
                 if (currentPlayer != null && currentPlayer && !PlayerFunc.IsGoalie(currentPlayer))
                     _sogLabels[playerSteamId].text = sog.ToString();
             }
@@ -5813,7 +5860,7 @@ namespace StatsTooltip {
 
             if (_savePerc.TryGetValue(playerSteamId, out var _)) {
                 _savePerc[playerSteamId] = (saves, shots);
-                Player currentPlayer = PlayerManager.Instance.GetPlayerBySteamId(playerSteamId);
+                Player currentPlayer = PlayerRegistry.GetPlayerBySteamId(playerSteamId);
                 if (currentPlayer && PlayerFunc.IsGoalie(currentPlayer))
                     _sogLabels[playerSteamId].text = GetGoalieSavePerc(saves, shots);
             }
@@ -6106,17 +6153,17 @@ namespace StatsTooltip {
                 return;
             try {
                 int blueGoals = 0, redGoals = 0;
-                if (GameManager.Instance != null) {
-                    blueGoals = GameManager.Instance.BlueScore;
-                    redGoals = GameManager.Instance.RedScore;
+                if (StatsLive.Game != null) {
+                    blueGoals = StatsLive.Game.BlueScore;
+                    redGoals = StatsLive.Game.RedScore;
                 }
                 // Sum saves from all positions (so pulled goalie / backup goalie / skater saves count)
                 int blueSaves = 0, redSaves = 0;
-                if (PlayerManager.Instance != null) {
-                    foreach (Player p in PlayerManager.Instance.GetPlayers()) {
+                if (true) {
+                    foreach (Player p in PlayerRegistry.GetPlayers().ToList()) {
                         if (p == null || !p)
                             continue;
-                        string steamId = p.SteamId.Value.Value;
+                        string steamId = p.SteamId;
                         if (!_savePerc.TryGetValue(steamId, out var sp))
                             continue;
                         if (p.Team == PlayerTeam.Blue)
@@ -6177,10 +6224,94 @@ namespace StatsTooltip {
                 File.WriteAllText(Path.Combine(statsFolderPath, "redpossession.txt"), redPossession.ToString("R", CultureInfo.InvariantCulture));
                 File.WriteAllText(Path.Combine(statsFolderPath, "bluepasses.txt"), bluePasses.ToString());
                 File.WriteAllText(Path.Combine(statsFolderPath, "redpasses.txt"), redPasses.ToString());
+                WriteClientPeriodAndClockToFile(statsFolderPath);
+                EnsureClientClockExportLoop();
             }
             catch (Exception ex) {
                 Logging.LogError($"Error writing client team stats file: {ex}", _clientConfig);
             }
+        }
+
+        /// <summary>
+        /// Writes period.txt and gameclock.txt for OBS/overlays when LogClientSideStats is enabled.
+        /// Period is the current period number; gameclock is the in-game countdown as M:SS.
+        /// </summary>
+        private static void WriteClientPeriodAndClockToFile(string statsFolderPath = null) {
+            if (!_clientConfig.LogClientSideStats)
+                return;
+            try {
+                if (string.IsNullOrEmpty(statsFolderPath)) {
+                    statsFolderPath = Path.Combine(Path.GetFullPath("."), "stats");
+                    if (!Directory.Exists(statsFolderPath))
+                        Directory.CreateDirectory(statsFolderPath);
+                }
+
+                int period = 0;
+                int tickRemaining = 0;
+                if (StatsLive.Game != null) {
+                    period = StatsLive.Game.Period;
+                    tickRemaining = Math.Max(0, StatsLive.Game.Tick);
+                }
+
+                string periodPath = Path.Combine(statsFolderPath, "period.txt");
+                string clockPath = Path.Combine(statsFolderPath, "gameclock.txt");
+                if (period == _lastExportedPeriod && tickRemaining == _lastExportedClockTick
+                    && File.Exists(periodPath) && File.Exists(clockPath))
+                    return;
+
+                int minutes = tickRemaining / 60;
+                int seconds = tickRemaining % 60;
+                string clock = $"{minutes}:{seconds:D2}";
+
+                File.WriteAllText(periodPath, period.ToString());
+                File.WriteAllText(clockPath, clock);
+                _lastExportedPeriod = period;
+                _lastExportedClockTick = tickRemaining;
+            }
+            catch (Exception ex) {
+                Logging.LogError($"Error writing client period/gameclock files: {ex}", _clientConfig);
+            }
+        }
+
+        /// <summary>
+        /// Starts a recurring client-side write of period/gameclock so OBS overlays stay live.
+        /// Team-stat batches alone are too infrequent for a ticking clock.
+        /// </summary>
+        private static void EnsureClientClockExportLoop() {
+            if (!_clientConfig.LogClientSideStats || _clientClockExportLoopActive || ServerFunc.IsDedicatedServer())
+                return;
+
+            VisualElement schedulerRoot = null;
+            try {
+                UIGameState gameStatePanel = StatsLive.GameStateUi;
+                schedulerRoot = gameStatePanel?.View;
+                if (schedulerRoot == null) {
+                    var scoreboard = StatsLive.Scoreboard;
+                    if (scoreboard != null)
+                        schedulerRoot = SystemFunc.GetPrivateField<VisualElement>(typeof(UIScoreboard), scoreboard, "scoreboard");
+                }
+            }
+            catch { }
+
+            if (schedulerRoot == null)
+                return;
+
+            _clientClockExportLoopActive = true;
+            void TickClockExport() {
+                if (!_clientConfig.LogClientSideStats || !_clientClockExportLoopActive || !_logic) {
+                    _clientClockExportLoopActive = false;
+                    return;
+                }
+                WriteClientPeriodAndClockToFile();
+                schedulerRoot.schedule.Execute(TickClockExport).ExecuteLater(500);
+            }
+            schedulerRoot.schedule.Execute(TickClockExport).ExecuteLater(500);
+        }
+
+        private static void StopClientClockExportLoop() {
+            _clientClockExportLoopActive = false;
+            _lastExportedPeriod = int.MinValue;
+            _lastExportedClockTick = int.MinValue;
         }
 
         private static void ReceiveData_StickSaves(string playerSteamId, string dataStr) {
@@ -6252,17 +6383,35 @@ namespace StatsTooltip {
             _columnLayoutGeometryCallback = null;
         }
 
+        private static VisualElement ScoreboardColumnHeader(VisualElement scoreboardContainer) {
+            VisualElement table = scoreboardContainer?.Q("Players");
+            return table?.Q("TableHeader")
+                ?? table?.Q("Header")
+                ?? scoreboardContainer?.Q("Content")?.Q("TableHeader")
+                ?? scoreboardContainer?.Q("Content")?.Q("Header");
+        }
+
+        private static VisualElement ScoreboardPlayerCells(VisualElement row) {
+            return row?.Q("Player") ?? row;
+        }
+
+        private static Label ColumnTextLabel(VisualElement cell) {
+            if (cell == null)
+                return null;
+            return cell.Q<Label>("GoalsLabel") ?? cell.Q<Label>();
+        }
+
         private static float ResolveGoalsColumnWidth(VisualElement colHeaderRow, VisualElement playerContainer = null) {
             float w = colHeaderRow?.Q("Goals")?.resolvedStyle.width ?? 0;
             if (w <= 1) {
-                Label goalsHdrL = colHeaderRow?.Q<Label>("GoalsLabel");
+                Label goalsHdrL = ColumnTextLabel(colHeaderRow?.Q("Goals"));
                 if (goalsHdrL != null)
                     w = goalsHdrL.resolvedStyle.width;
             }
             if (w <= 1 && playerContainer != null) {
                 w = playerContainer.Q("Goals")?.resolvedStyle.width ?? 0;
                 if (w <= 1) {
-                    Label goalsRowL = playerContainer.Q<Label>("GoalsLabel");
+                    Label goalsRowL = ColumnTextLabel(playerContainer.Q("Goals"));
                     if (goalsRowL != null)
                         w = goalsRowL.resolvedStyle.width;
                 }
@@ -6295,7 +6444,7 @@ namespace StatsTooltip {
         private static void SyncSogColumnLayout(VisualElement scoreboardContainer) {
             if (scoreboardContainer == null)
                 return;
-            VisualElement colHeaderRow = _sogColHeaderRow ?? scoreboardContainer.Q("Content")?.Q("Header");
+            VisualElement colHeaderRow = _sogColHeaderRow ?? ScoreboardColumnHeader(scoreboardContainer);
             if (colHeaderRow == null)
                 return;
 
@@ -6304,26 +6453,25 @@ namespace StatsTooltip {
                 return;
 
             VisualElement refGoalsHdrCell = colHeaderRow.Q("Goals");
-            Label refGoalsHdrLabel = colHeaderRow.Q<Label>("GoalsLabel");
+            Label refGoalsHdrLabel = ColumnTextLabel(refGoalsHdrCell);
             VisualElement hdrCell = colHeaderRow.Q(SOG_CELL_NAME + "_ColHdr");
             Label hdrLabel = colHeaderRow.Q<Label>(SOG_HEADER_LABEL_NAME);
             if (hdrCell != null)
                 MirrorStatCellLayout(hdrCell, hdrLabel, refGoalsHdrCell, refGoalsHdrLabel, w);
 
-            var playerMap = SystemFunc.GetPrivateField<Dictionary<Player, VisualElement>>(
-                typeof(UIScoreboard), MonoBehaviourSingleton<UIManager>.Instance.Scoreboard, "playerVisualElementMap");
+            var playerMap = StatsLive.PlayerRowMap(StatsLive.Scoreboard);
             if (playerMap == null)
                 return;
 
             foreach (var kvp in playerMap) {
-                VisualElement playerContainer = kvp.Value?.Q("Player");
+                VisualElement playerContainer = ScoreboardPlayerCells(kvp.Value);
                 if (playerContainer == null)
                     continue;
                 VisualElement sogCell = playerContainer.Q(SOG_CELL_NAME);
                 if (sogCell == null)
                     continue;
                 VisualElement refGoalsCell = playerContainer.Q("Goals");
-                Label refGoalsLabel = playerContainer.Q<Label>("GoalsLabel");
+                Label refGoalsLabel = ColumnTextLabel(refGoalsCell);
                 Label sogLabel = sogCell.Q<Label>(SOG_LABEL);
                 MirrorStatCellLayout(sogCell, sogLabel, refGoalsCell, refGoalsLabel, w);
             }
@@ -6332,9 +6480,7 @@ namespace StatsTooltip {
         private static void RegisterScoreboardColumnSync(VisualElement scoreboardContainer) {
             if (_scoreboardColumnSyncRegistered || scoreboardContainer == null)
                 return;
-            VisualElement colHeaderRow = scoreboardContainer.Q("Content")?.Q("Header");
-            if (colHeaderRow == null)
-                return;
+            VisualElement colHeaderRow = ScoreboardColumnHeader(scoreboardContainer) ?? scoreboardContainer;
             _sogColHeaderRow = colHeaderRow;
             _columnLayoutGeometryCallback = _ => SyncSogColumnLayout(scoreboardContainer);
             colHeaderRow.RegisterCallback(_columnLayoutGeometryCallback);
@@ -6358,7 +6504,7 @@ namespace StatsTooltip {
                     return queryResult.First();
             } catch { }
             foreach (var label in playerContainer.Query<Label>().ToList()) {
-                if (label.text != null && player != null && player && label.text.Contains(player.Username.Value.Value))
+                if (label.text != null && player != null && player && label.text.Contains(player.Username))
                     return label;
             }
             return null;
@@ -6370,7 +6516,7 @@ namespace StatsTooltip {
         private static void SyncSogLabelColorForContainer(VisualElement playerContainer) {
             if (playerContainer == null)
                 return;
-            Label goalsL = playerContainer.Q<Label>("GoalsLabel");
+            Label goalsL = ColumnTextLabel(playerContainer.Q("Goals"));
             Label sogL = playerContainer.Q<Label>(SOG_LABEL);
             if (goalsL != null && sogL != null && goalsL.resolvedStyle.color.a > 0)
                 sogL.style.color = goalsL.resolvedStyle.color;
@@ -6405,13 +6551,14 @@ namespace StatsTooltip {
             }
 
             if (!_hasUpdatedUIScoreboard.Contains("colHeader")) {
-                VisualElement colHeaderRow = scoreboardContainer.Q("Content")?.Q("Header");
+                VisualElement colHeaderRow = ScoreboardColumnHeader(scoreboardContainer);
                 if (colHeaderRow != null) {
                     VisualElement staleColHdr = colHeaderRow.Children().FirstOrDefault(x => x.name == SOG_CELL_NAME + "_ColHdr");
                     if (staleColHdr != null)
                         colHeaderRow.Remove(staleColHdr);
 
                     VisualElement sogHdrCell = new VisualElement { name = SOG_CELL_NAME + "_ColHdr" };
+                    sogHdrCell.AddToClassList("table-cell");
                     sogHdrCell.pickingMode = PickingMode.Ignore;
                     Label sogHdrLabel = new Label("S/Sv") { name = SOG_HEADER_LABEL_NAME };
                     sogHdrLabel.pickingMode = PickingMode.Ignore;
@@ -6437,18 +6584,16 @@ namespace StatsTooltip {
             if (player == null || !player || rowElement == null || scoreboardContainer == null)
                 return;
 
-            string playerSteamId = player.SteamId.Value.Value;
+            string playerSteamId = player.SteamId;
             if (string.IsNullOrEmpty(playerSteamId))
                 return;
 
-            VisualElement playerContainer = rowElement.Q("Player");
-            if (playerContainer == null)
-                return;
+            VisualElement playerContainer = rowElement.Q("Player") ?? rowElement;
 
             bool isGoalie = GetPlayerPosition(player) == "G";
             bool sogExists = playerContainer.Q(SOG_CELL_NAME) != null || playerContainer.Children().Any(x => x.name == SOG_LABEL);
 
-            if (!sogExists && !_hasUpdatedUIScoreboard.Contains(playerSteamId)) {
+            if (!sogExists) {
                 VisualElement existingSogCell = playerContainer.Children().FirstOrDefault(x => x.name == SOG_CELL_NAME);
                 if (existingSogCell != null)
                     playerContainer.Remove(existingSogCell);
@@ -6457,17 +6602,18 @@ namespace StatsTooltip {
                     playerContainer.Remove(existingSogLabel);
 
                 VisualElement sogCell = new VisualElement { name = SOG_CELL_NAME };
+                sogCell.AddToClassList("table-cell");
                 sogCell.pickingMode = PickingMode.Ignore;
                 Label sogLabel = new Label(isGoalie ? GetGoalieSavePerc(0, 0) : "0") { name = SOG_LABEL };
                 sogLabel.pickingMode = PickingMode.Ignore;
                 sogLabel.style.unityTextAlign = TextAnchor.MiddleCenter;
                 sogCell.Add(sogLabel);
 
-                VisualElement pingLabel = playerContainer.Children().FirstOrDefault(x => x.name == "Ping");
-                VisualElement goalsAnchor = playerContainer.Children().FirstOrDefault(x => x.name == "Goals");
+                VisualElement pingLabel = playerContainer.Q("Ping");
+                VisualElement goalsAnchor = playerContainer.Q("Goals");
                 VisualElement anchor = pingLabel ?? goalsAnchor;
-                if (anchor != null)
-                    playerContainer.Insert(playerContainer.IndexOf(anchor), sogCell);
+                if (anchor != null && anchor.parent != null)
+                    anchor.parent.Insert(anchor.parent.IndexOf(anchor), sogCell);
                 else
                     playerContainer.Add(sogCell);
 
@@ -6516,7 +6662,7 @@ namespace StatsTooltip {
         }
 
         private static void RemovePlayerScoreboardRow(string playerSteamId, VisualElement rowElement) {
-            VisualElement playerContainer = rowElement?.Q("Player");
+            VisualElement playerContainer = ScoreboardPlayerCells(rowElement);
             if (playerContainer != null) {
                 VisualElement sogCell = playerContainer.Q(SOG_CELL_NAME);
                 if (sogCell != null)
@@ -6543,29 +6689,31 @@ namespace StatsTooltip {
                 return;
 
             VisualElement scoreboardContainer = SystemFunc.GetPrivateField<VisualElement>(typeof(UIScoreboard), scoreboard, "scoreboard");
-            VisualElement headerRow = SystemFunc.GetPrivateField<VisualElement>(typeof(UIScoreboard), scoreboard, "header");
+            VisualElement headerRow = StatsLive.ScoreboardHeader(scoreboard);
             if (scoreboardContainer == null)
                 return;
 
             EnsureScoreboardColumnInfrastructure(scoreboardContainer, headerRow);
 
-            // Retry team tooltip setup if the initial handshake attempt failed (e.g. scoreboard was hidden).
-            if (_serverHasResponded && !_teamTooltipsSetup && !_teamTooltipSetupScheduled
+            // Retry team tooltip setup if the initial handshake attempt failed (e.g. scoreboard was hidden,
+            // or a first-join deferred callback was orphaned before it could run).
+            if (_serverHasResponded && !_teamTooltipsSetup && !IsTeamTooltipSetupPending()
                 && scoreboardContainer.worldBound.width > 0) {
                 SetupTeamTooltips(scoreboardContainer);
             }
 
-            var playerMap = SystemFunc.GetPrivateField<Dictionary<Player, VisualElement>>(typeof(UIScoreboard), scoreboard, "playerVisualElementMap");
+            var playerMap = StatsLive.PlayerRowMap(scoreboard);
             if (playerMap != null && playerMap.TryGetValue(player, out VisualElement rowElement)) {
                 EnsurePlayerScoreboardRow(player, rowElement, scoreboardContainer);
-                SyncSogLabelColorForContainer(rowElement.Q("Player"));
-                ScheduleSogLabelColorSync(rowElement, rowElement.Q("Player"));
+                VisualElement playerCells = ScoreboardPlayerCells(rowElement);
+                SyncSogLabelColorForContainer(playerCells);
+                ScheduleSogLabelColorSync(rowElement, playerCells);
             }
 
             scoreboardContainer.schedule.Execute(() => SyncSogColumnLayout(scoreboardContainer)).ExecuteLater(0);
             ScheduleScoreboardReorder(scoreboardContainer);
 
-            string playerSteamId = player.SteamId.Value.Value;
+            string playerSteamId = player.SteamId;
             if (!string.IsNullOrEmpty(playerSteamId) && _stars.Values.Contains(playerSteamId) && playerMap != null && playerMap.TryGetValue(player, out VisualElement starRow))
                 ApplyScoreboardStarTag(starRow.Query<Label>("UsernameLabel"), playerSteamId);
         }
@@ -6576,21 +6724,22 @@ namespace StatsTooltip {
         /// <param name="enable">Bool, true if new stats scoreboard has to added to the scoreboard. False if they need to be removed.</param>
 
         private static void ScoreboardModifications(bool enable) {
-            if (MonoBehaviourSingleton<UIManager>.Instance.Scoreboard == null) {
+            if (StatsLive.Scoreboard == null) {
                 #if DEBUG_MODE
                 DebugTrace.Write("ScoreboardMod", $"ABORT - UIManager.Instance.Scoreboard is null.");
                 #endif
                 return;
             }
 
-            VisualElement scoreboardContainer = SystemFunc.GetPrivateField<VisualElement>(typeof(UIScoreboard), MonoBehaviourSingleton<UIManager>.Instance.Scoreboard, "scoreboard");
-            VisualElement headerRow = SystemFunc.GetPrivateField<VisualElement>(typeof(UIScoreboard), MonoBehaviourSingleton<UIManager>.Instance.Scoreboard, "header");
+            VisualElement scoreboardContainer = SystemFunc.GetPrivateField<VisualElement>(typeof(UIScoreboard), StatsLive.Scoreboard, "scoreboard");
+            VisualElement headerRow = StatsLive.ScoreboardHeader(StatsLive.Scoreboard);
 
             #if DEBUG_MODE
             DebugTrace.Write("ScoreboardMod", $"enable={enable} scoreboardContainer={scoreboardContainer != null} headerRow={headerRow != null} serverHasResponded={_serverHasResponded}");
             #endif
 
             if (!enable) {
+                StopClientClockExportLoop();
                 HideAllPlayerTooltips();
                 UnregisterScoreboardColumnSync();
 
@@ -6600,10 +6749,10 @@ namespace StatsTooltip {
                         headerRow.Remove(stale);
                 }
 
-                var playerMapDisable = SystemFunc.GetPrivateField<Dictionary<Player, VisualElement>>(typeof(UIScoreboard), MonoBehaviourSingleton<UIManager>.Instance.Scoreboard, "playerVisualElementMap");
+                var playerMapDisable = StatsLive.PlayerRowMap(StatsLive.Scoreboard);
                 if (playerMapDisable != null) {
                     foreach (var kvp in playerMapDisable)
-                        RemovePlayerScoreboardRow(kvp.Key.SteamId.Value.Value, kvp.Value);
+                        RemovePlayerScoreboardRow(kvp.Key.SteamId, kvp.Value);
                 }
 
                 _sog.Clear();
@@ -6631,9 +6780,13 @@ namespace StatsTooltip {
             if (_serverHasResponded) {
                 SetupTeamTooltips(scoreboardContainer);
                 RefreshTeamHitAreaPositions(scoreboardContainer);
+                if (_clientConfig.LogClientSideStats) {
+                    WriteClientPeriodAndClockToFile();
+                    EnsureClientClockExportLoop();
+                }
             }
 
-            var playerMap = SystemFunc.GetPrivateField<Dictionary<Player, VisualElement>>(typeof(UIScoreboard), MonoBehaviourSingleton<UIManager>.Instance.Scoreboard, "playerVisualElementMap");
+            var playerMap = StatsLive.PlayerRowMap(StatsLive.Scoreboard);
             if (playerMap != null) {
                 foreach (var kvp in playerMap)
                     EnsurePlayerScoreboardRow(kvp.Key, kvp.Value, scoreboardContainer);
@@ -6776,8 +6929,8 @@ namespace StatsTooltip {
             const float TOOLTIP_STAT_FONT_SIZE  = 18f;
             defaultFontSize = TOOLTIP_STAT_FONT_SIZE; // ensure all CreateTooltipLabel calls use the fixed size
 
-            Label titleLabel = new Label(player.Username.Value.Value);
-            titleLabel.text = player.Username.Value.Value;
+            Label titleLabel = new Label(player.Username);
+            titleLabel.text = player.Username;
             titleLabel.style.fontSize = TOOLTIP_TITLE_FONT_SIZE;
             titleLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
             titleLabel.style.color = new StyleColor(new Color(1f, 1f, 1f, 1f));
@@ -6797,7 +6950,7 @@ namespace StatsTooltip {
             
             // Force text to be set again after all styles are applied
             titleLabel.schedule.Execute(() => {
-                titleLabel.text = player.Username.Value.Value;
+                titleLabel.text = player.Username;
                 titleLabel.MarkDirtyRepaint();
             });
             
@@ -6827,6 +6980,10 @@ namespace StatsTooltip {
                 // Passes: number of passes
                 Label passesLabel = CreateTooltipLabel("Passes: 0", "TooltipPasses", playerSteamId, referenceLabel, defaultFontSize);
                 tooltip.Add(passesLabel);
+
+                // Shots (SOGs the goalie took as a shooter)
+                Label goalieShotsLabel = CreateTooltipLabel("Shots: 0", "TooltipShots", playerSteamId, referenceLabel, defaultFontSize);
+                tooltip.Add(goalieShotsLabel);
             } else {
                 // Create stat labels for skaters
                 // Shots (SOGs)
@@ -6867,7 +7024,7 @@ namespace StatsTooltip {
 
             // Add tooltip to the scoreboard container (same parent as scoreboard elements) to ensure proper rendering context
             try {
-                VisualElement scoreboardContainer = SystemFunc.GetPrivateField<VisualElement>(typeof(UIScoreboard), MonoBehaviourSingleton<UIManager>.Instance.Scoreboard, "scoreboard");
+                VisualElement scoreboardContainer = SystemFunc.GetPrivateField<VisualElement>(typeof(UIScoreboard), StatsLive.Scoreboard, "scoreboard");
                 #if DEBUG_MODE
                 DebugTrace.Write("SetupTooltip", $"player={playerSteamId} scoreboardContainer={scoreboardContainer != null}");
                 #endif
@@ -6879,7 +7036,7 @@ namespace StatsTooltip {
                     #endif
                 } else {
                     // Fallback to root
-                    var root = MonoBehaviourSingleton<UIManager>.Instance.Scoreboard?.GetComponent<UnityEngine.UIElements.UIDocument>()?.rootVisualElement;
+                    var root = StatsLive.Scoreboard?.View;
                     #if DEBUG_MODE
                     DebugTrace.Write("SetupTooltip", $"scoreboardContainer null - trying UIDocument root={root != null}");
                     #endif
@@ -7183,6 +7340,16 @@ namespace StatsTooltip {
                     int passes = _passes.TryGetValue(playerSteamId, out int p) ? p : 0;
                     passesLabel.text = $"Passes: {passes}";
                 }
+
+                // Shots (SOGs the goalie took as a shooter)
+                Label goalieShotsLabel = null;
+                try {
+                    goalieShotsLabel = tooltip.Query<Label>("TooltipShots_" + playerSteamId).First();
+                } catch { }
+                if (goalieShotsLabel != null) {
+                    int goalieShots = _sog.TryGetValue(playerSteamId, out int gs) ? gs : 0;
+                    goalieShotsLabel.text = $"Shots: {goalieShots}";
+                }
             } else {
                 // Update skater labels
                 // Use synced stats from server (these are available on client)
@@ -7294,9 +7461,9 @@ namespace StatsTooltip {
             string gwgSteamId = "";
             PlayerTeam winningTeam = PlayerTeam.None;
             try {
-                if (GameManager.Instance != null) {
-                    int blueScore = GameManager.Instance.BlueScore;
-                    int redScore = GameManager.Instance.RedScore;
+                if (StatsLive.Game != null) {
+                    int blueScore = StatsLive.Game.BlueScore;
+                    int redScore = StatsLive.Game.RedScore;
                     
                     if (blueScore > redScore) {
                         winningTeam = PlayerTeam.Blue;
@@ -7366,8 +7533,8 @@ namespace StatsTooltip {
                     starPoints += ((double)passes) * 2.5d;
 
                 starPoints += GOALIE_GOAL_MODIFIER * gwgModifier;
-                starPoints += ((double)player.Goals.Value) * GOALIE_GOAL_MODIFIER;
-                starPoints += ((double)player.Assists.Value) * GOALIE_ASSIST_MODIFIER;
+                starPoints += ((double)player.Goals) * GOALIE_GOAL_MODIFIER;
+                starPoints += ((double)player.Assists) * GOALIE_ASSIST_MODIFIER;
             }
             else {
                 if (_sog.TryGetValue(playerSteamId, out int shots)) {
@@ -7384,8 +7551,8 @@ namespace StatsTooltip {
                 const double SKATER_ASSIST_MODIFIER = 30d;
 
                 starPoints += SKATER_GOAL_MODIFIER * gwgModifier;
-                starPoints += ((double)player.Goals.Value) * SKATER_GOAL_MODIFIER;
-                starPoints += ((double)player.Assists.Value) * SKATER_ASSIST_MODIFIER;
+                starPoints += ((double)player.Goals) * SKATER_GOAL_MODIFIER;
+                starPoints += ((double)player.Assists) * SKATER_ASSIST_MODIFIER;
             }
 
             // Updated skater stat multipliers
@@ -7406,7 +7573,7 @@ namespace StatsTooltip {
                 starPoints += ((double)entries) * 1d;
 
             // Apply team modifier only when game is over
-            if (GameManager.Instance != null && GameManager.Instance.Phase == GamePhase.GameOver) {
+            if (StatsLive.Game != null && StatsLive.Game.Phase == GamePhase.GameOver) {
                 starPoints *= teamModifier;
             }
             
@@ -7427,7 +7594,7 @@ namespace StatsTooltip {
                 Rect containerWorld = scoreboardContainer.worldBound;
                 if (containerWorld.width <= 0) return;
 
-                UIGameState gameStatePanel = MonoBehaviourSingleton<UIManager>.Instance?.GameState;
+                UIGameState gameStatePanel = StatsLive.GameStateUi;
                 if (gameStatePanel == null) return;
 
                 Label blueScoreLabel = SystemFunc.GetPrivateField<Label>(typeof(UIGameState), gameStatePanel, "blueScoreLabel");
@@ -7470,7 +7637,7 @@ namespace StatsTooltip {
                 // UIScoreboard is rendered on top and absorbs all mouse events before they reach UIGameState.
                 // Solution: get the score labels for worldBound only; create invisible hit-area elements
                 // INSIDE scoreboardContainer (same panel as UIScoreboard) positioned over the score labels.
-                UIGameState gameStatePanel = MonoBehaviourSingleton<UIManager>.Instance?.GameState;
+                UIGameState gameStatePanel = StatsLive.GameStateUi;
                 #if DEBUG_MODE
                 DebugTrace.Write("TeamSetup", $"SetupTeamTooltips called. gameStatePanel={gameStatePanel != null}");
                 #endif
@@ -7481,9 +7648,10 @@ namespace StatsTooltip {
                     return;
                 }
 
-                if (_teamTooltipSetupScheduled)
+                if (IsTeamTooltipSetupPending())
                     return;
                 _teamTooltipSetupScheduled = true;
+                _teamTooltipSetupScheduledAt = Time.realtimeSinceStartup;
 
                 scoreboardContainer.schedule.Execute(() => {
                     try {
@@ -7934,7 +8102,7 @@ namespace StatsTooltip {
             ResetPuckWasSavedOrBlockedChecks();
 
             if (!_lastShotWasCounted[player.Team]) {
-                string playerSteamId = player.SteamId.Value.Value;
+                string playerSteamId = player.SteamId;
 
                 if (string.IsNullOrEmpty(playerSteamId))
                     return true;
@@ -8133,7 +8301,7 @@ namespace StatsTooltip {
                 // Track home plate shots for goalie when goal is scored on home plate shot
                 Player goalie = PlayerFunc.GetOtherTeamGoalie(player.Team);
                 if (goalie != null) {
-                    string goalieSteamId = goalie.SteamId.Value.Value;
+                    string goalieSteamId = goalie.SteamId;
                     bool isHomePlateGoal = false;
                     
                     // Check if the shot was a home plate shot
@@ -8201,7 +8369,7 @@ namespace StatsTooltip {
         /// </summary>
         private static (string goalieSteamId, bool isEmptyNet) ResolveDefendingGoalieForGoal(PlayByPlayEvent goalPbp, PlayerTeam scoringTeam) {
             Player defendingGoalie = PlayerFunc.GetOtherTeamGoalie(scoringTeam);
-            string roleGoalieId = defendingGoalie != null && defendingGoalie ? defendingGoalie.SteamId.Value.Value : "";
+            string roleGoalieId = defendingGoalie != null && defendingGoalie ? defendingGoalie.SteamId : "";
 
             string rosterGoalieId = "";
             if (goalPbp != null) {
@@ -8304,7 +8472,7 @@ namespace StatsTooltip {
             if (goalie == null || !goalie)
                 return;
 
-            string goalieSteamId = goalie.SteamId.Value.Value;
+            string goalieSteamId = goalie.SteamId;
             PlayerTeam defendingTeam = goalie.Team;
             float eventTime = blockGameTime > 0f ? blockGameTime : GetCurrentGameTime();
 
@@ -8355,7 +8523,7 @@ namespace StatsTooltip {
             if (goalie == null)
                 return;
 
-            string _goaliePlayerSteamId = goalie.SteamId.Value.Value;
+            string _goaliePlayerSteamId = goalie.SteamId;
             if (!_savePerc.TryGetValue(_goaliePlayerSteamId, out var _savePercValue)) {
                 _savePerc.Add(_goaliePlayerSteamId, (0, 0));
                 _savePercValue = (0, 0);
@@ -8608,7 +8776,7 @@ namespace StatsTooltip {
         /// </summary>
         private static void RecordPlayByPlayEventInternal(PlayByPlayEventType eventType, Player player, Vector3 position, Vector3 velocity, string outcome = "successful", string flags = "", float? playerSpeedOverride = null, bool skipPossessionReset = false, float? gameTimeOverride = null, string teamInPossessionOverride = null) {
             // Use same game active check as existing stats mod - only track during Playing phase (FaceOff is just a 3 second delay)
-            if (!ServerFunc.IsDedicatedServer() || _paused || GameManager.Instance == null || GameManager.Instance.Phase != GamePhase.Play || !_logic)
+            if (!ServerFunc.IsDedicatedServer() || StatsLive.Game == null || StatsLive.Game.Phase != GamePhase.Play || !_logic)
                 return;
 
             if (player == null || !player)
@@ -8623,7 +8791,7 @@ namespace StatsTooltip {
             }
 
             try {
-                string playerSteamId = player.SteamId.Value.Value;
+                string playerSteamId = player.SteamId;
                 if (string.IsNullOrEmpty(playerSteamId))
                     return;
 
@@ -8791,10 +8959,10 @@ namespace StatsTooltip {
                     GameTime = gameTime,
                     Period = period,
                     PlayerSteamId = playerSteamId,
-                    PlayerName = player.Username.Value.Value,
+                    PlayerName = player.Username,
                     PlayerTeam = (int)eventTeam,
                     PlayerPosition = GetPlayerPosition(player),
-                    PlayerJersey = player.Number.Value,
+                    PlayerJersey = player.Number,
                     PlayerSpeed = playerSpeedOverride ?? GetPlayerSpeed(player),
                     Zone = zone,
                     Position = position,
@@ -8923,17 +9091,14 @@ namespace StatsTooltip {
         /// Records a Faceoff event when Playing phase begins
         /// </summary>
         private static void RecordFaceoffEvent() {
-            if (!ServerFunc.IsDedicatedServer() || _paused || GameManager.Instance == null || !_logic)
+            if (!ServerFunc.IsDedicatedServer() || StatsLive.Game == null || !_logic)
                 return;
 
             try {
                 // Resolve any pending faceoff before creating a new one
                 ResolvePendingFaceoffOnTrackingStop();
 
-                if (PlayerManager.Instance == null)
-                    return;
-
-                var allPlayers = PlayerManager.Instance.GetPlayers();
+                var allPlayers = PlayerRegistry.GetPlayers().ToList();
                 if (allPlayers == null)
                     return;
 
@@ -9003,11 +9168,11 @@ namespace StatsTooltip {
                     EventType = PlayByPlayEventType.FaceoffOutcome,
                     GameTime = gameTime,
                     Period = period,
-                    PlayerSteamId = center.SteamId.Value.Value,
-                    PlayerName = center.Username.Value.Value,
+                    PlayerSteamId = center.SteamId,
+                    PlayerName = center.Username,
                     PlayerTeam = (int)team,
                     PlayerPosition = "C",
-                    PlayerJersey = center.Number.Value,
+                    PlayerJersey = center.Number,
                     PlayerSpeed = GetPlayerSpeed(center),
                     Zone = EventZone.Neutral,
                     Position = centerIce,
@@ -9097,14 +9262,11 @@ namespace StatsTooltip {
         /// <param name="winningTeam">The team that won (if won=true) or lost (if won=false)</param>
         /// <param name="won">True if this team won (3+ chain), false if they lost possession</param>
         private static void RecordFaceoffOutcome(PlayerTeam winningTeam, bool won) {
-            if (!ServerFunc.IsDedicatedServer() || _paused || GameManager.Instance == null || GameManager.Instance.Phase != GamePhase.Play || !_logic)
+            if (!ServerFunc.IsDedicatedServer() || StatsLive.Game == null || StatsLive.Game.Phase != GamePhase.Play || !_logic)
                 return;
 
             try {
-                if (PlayerManager.Instance == null)
-                    return;
-
-                var allPlayers = PlayerManager.Instance.GetPlayers();
+                var allPlayers = PlayerRegistry.GetPlayers().ToList();
                 if (allPlayers == null)
                     return;
 
@@ -9175,11 +9337,11 @@ namespace StatsTooltip {
                     EventType = PlayByPlayEventType.FaceoffOutcome,
                     GameTime = gameTime,
                     Period = period,
-                    PlayerSteamId = center.SteamId.Value.Value,
-                    PlayerName = center.Username.Value.Value,
+                    PlayerSteamId = center.SteamId,
+                    PlayerName = center.Username,
                     PlayerTeam = (int)team,
                     PlayerPosition = "C",
-                    PlayerJersey = center.Number.Value,
+                    PlayerJersey = center.Number,
                     PlayerSpeed = GetPlayerSpeed(center),
                     Zone = EventZone.Neutral,
                     Position = centerIce,
@@ -9230,6 +9392,7 @@ namespace StatsTooltip {
         /// Determines which zone an event occurred in
         /// </summary>
         private static EventZone DetermineEventZone(Vector3 position, PlayerTeam playerTeam) {
+            position = RinkSpace.ToLocal(position);
             float distanceFromCenter = Mathf.Abs(position.z);
             const float blueLineDistance = 13f;
 
@@ -9273,12 +9436,12 @@ namespace StatsTooltip {
         /// Gets the current game time in seconds with decimal precision (actual game clock time, pauses during stoppages)
         /// </summary>
         private static float GetCurrentGameTime() {
-            if (GameManager.Instance == null)
+            if (StatsLive.Game == null)
                 return 0f;
 
             try {
-                // Use GameManager convenience property: GameManager.Instance.Tick (countdown ticks)
-                int timeRemaining = GameManager.Instance.Tick;
+                // Use GameManager convenience property: StatsLive.Game.Tick (countdown ticks)
+                int timeRemaining = StatsLive.Game.Tick;
                 
                 // Convert countdown to elapsed time for current period
                 float periodElapsedTime = 300f - timeRemaining;
@@ -9311,7 +9474,7 @@ namespace StatsTooltip {
                 }
                 
                 // Always calculate fractional seconds when in Playing phase for consistent decimal precision
-                if (GameManager.Instance.Phase == GamePhase.Play) {
+                if (StatsLive.Game.Phase == GamePhase.Play) {
                     // Initialize tracking if not already done
                     if (_lastUnityTimeForGameTime <= 0f || _lastCountdownValue == -1) {
                         _lastWholeSecondGameTime = wholeSecondGameTime;
@@ -9364,13 +9527,12 @@ namespace StatsTooltip {
         /// Gets the current score state from the perspective of the team in possession
         /// </summary>
         private static string GetScoreState(PlayerTeam teamInPossession) {
-            if (GameManager.Instance == null)
+            if (StatsLive.Game == null)
                 return "0-0";
 
             try {
-                var gameState = GameManager.Instance.GameState.Value;
-                int blueScore = gameState.BlueScore;
-                int redScore = gameState.RedScore;
+                int blueScore = StatsLive.Game.BlueScore;
+                int redScore = StatsLive.Game.RedScore;
 
                 // Format score from the perspective of the team in possession
                 if (teamInPossession == PlayerTeam.Blue) {
@@ -9393,11 +9555,11 @@ namespace StatsTooltip {
         /// Gets the current period
         /// </summary>
         private static int GetCurrentPeriod() {
-            if (GameManager.Instance == null)
+            if (StatsLive.Game == null)
                 return 0;
 
             try {
-                int period = GameManager.Instance.Period;
+                int period = StatsLive.Game.Period;
                 if (period > 0)
                     return period;
             }
@@ -9460,52 +9622,16 @@ namespace StatsTooltip {
         /// Red team first, then Blue team
         /// </summary>
         private static void ReorderScoreboardPlayers(VisualElement scoreboardContainer) {
-            if (scoreboardContainer == null || MonoBehaviourSingleton<UIManager>.Instance.Scoreboard == null)
+            UIScoreboard scoreboard = StatsLive.Scoreboard;
+            if (scoreboard == null)
                 return;
 
             try {
-                var playerVisualElementMap = SystemFunc.GetPrivateField<Dictionary<Player, VisualElement>>(typeof(UIScoreboard), MonoBehaviourSingleton<UIManager>.Instance.Scoreboard, "playerVisualElementMap");
-                if (playerVisualElementMap == null || playerVisualElementMap.Count == 0)
-                    return;
-
-                // Get all players with their visual elements and sort by position
-                var playersWithElements = playerVisualElementMap.Select(kvp => new {
-                    Player = kvp.Key,
-                    VisualElement = kvp.Value,
-                    Position = GetPlayerPosition(kvp.Key),
-                    Team = kvp.Key.Team,
-                    OrderPriority = GetPositionOrderPriority(GetPlayerPosition(kvp.Key), kvp.Key.Team)
-                }).OrderBy(p => p.OrderPriority).ToList();
-
-                // Group by parent container (players might be in different containers)
-                var playersByParent = playersWithElements
-                    .Where(p => p.VisualElement != null && p.VisualElement.parent != null)
-                    .GroupBy(p => p.VisualElement.parent)
-                    .ToList();
-
-                // Reorder within each parent container by removing and re-adding in correct order
-                foreach (var parentGroup in playersByParent) {
-                    VisualElement parent = parentGroup.Key;
-                    var sortedPlayers = parentGroup.OrderBy(p => p.OrderPriority).ToList();
-
-                    // Remove all elements from parent first
-                    var elementsToReorder = sortedPlayers.Select(p => p.VisualElement).Where(e => e.parent == parent).ToList();
-                    foreach (var element in elementsToReorder) {
-                        element.RemoveFromHierarchy();
-                    }
-
-                    // Re-add them in the correct order
-                    foreach (var playerInfo in sortedPlayers) {
-                        try {
-                            if (playerInfo.VisualElement.parent == null) {
-                                parent.Add(playerInfo.VisualElement);
-                            }
-                        }
-                        catch (Exception ex) {
-                            Logging.LogError($"Error reordering player {playerInfo.Player.Username.Value}: {ex}", _clientConfig);
-                        }
-                    }
-                }
+                StatsLive.SortScoreboard(scoreboard, (a, b) => {
+                    int priorityA = GetPositionOrderPriority(GetPlayerPosition(a), a.Team);
+                    int priorityB = GetPositionOrderPriority(GetPlayerPosition(b), b.Team);
+                    return priorityA.CompareTo(priorityB);
+                });
             }
             catch (Exception ex) {
                 Logging.LogError($"Error reordering scoreboard players: {ex}", _clientConfig);
@@ -9535,9 +9661,6 @@ namespace StatsTooltip {
         /// </summary>
         private static void CaptureTeamRosterData(PlayByPlayEvent gameEvent) {
             try {
-                if (PlayerManager.Instance == null)
-                    return;
-
                 PlayerTeam playerTeam = (PlayerTeam)gameEvent.PlayerTeam;
                 PlayerTeam opposingTeam;
                 
@@ -9554,45 +9677,45 @@ namespace StatsTooltip {
                     opposingTeam = playerTeam == PlayerTeam.Blue ? PlayerTeam.Red : PlayerTeam.Blue;
                 }
 
-                var teamPlayers = PlayerManager.Instance.GetSpawnedPlayersByTeam(playerTeam, false);
-                var opposingTeamPlayers = PlayerManager.Instance.GetSpawnedPlayersByTeam(opposingTeam, false);
+                var teamPlayers = StatsLive.GetSpawnedPlayers(playerTeam, false);
+                var opposingTeamPlayers = StatsLive.GetSpawnedPlayers(opposingTeam, false);
 
                 // Team forwards (C, LW, RW)
                 var teamForwards = teamPlayers.Where(p => {
                     string pos = GetPlayerPosition(p);
                     return pos == "C" || pos == "LW" || pos == "RW";
-                }).Select(p => $"=\"{p.SteamId.Value}\"").ToList();
+                }).Select(p => $"=\"{p.SteamId}\"").ToList();
                 gameEvent.TeamForwardsSteamID = string.Join(";", teamForwards);
 
                 // Team defencemen (LD, RD)
                 var teamDefencemen = teamPlayers.Where(p => {
                     string pos = GetPlayerPosition(p);
                     return pos == "LD" || pos == "RD";
-                }).Select(p => $"=\"{p.SteamId.Value}\"").ToList();
+                }).Select(p => $"=\"{p.SteamId}\"").ToList();
                 gameEvent.TeamDefencemenSteamID = string.Join(";", teamDefencemen);
 
                 // Team goalie (G)
                 var teamGoalies = teamPlayers.Where(p => GetPlayerPosition(p) == "G")
-                    .Select(p => $"=\"{p.SteamId.Value}\"").ToList();
+                    .Select(p => $"=\"{p.SteamId}\"").ToList();
                 gameEvent.TeamGoalieSteamID = string.Join(";", teamGoalies);
 
                 // Opposing team forwards
                 var opposingForwards = opposingTeamPlayers.Where(p => {
                     string pos = GetPlayerPosition(p);
                     return pos == "C" || pos == "LW" || pos == "RW";
-                }).Select(p => $"=\"{p.SteamId.Value}\"").ToList();
+                }).Select(p => $"=\"{p.SteamId}\"").ToList();
                 gameEvent.OpposingTeamForwardsSteamID = string.Join(";", opposingForwards);
 
                 // Opposing team defencemen
                 var opposingDefencemen = opposingTeamPlayers.Where(p => {
                     string pos = GetPlayerPosition(p);
                     return pos == "LD" || pos == "RD";
-                }).Select(p => $"=\"{p.SteamId.Value}\"").ToList();
+                }).Select(p => $"=\"{p.SteamId}\"").ToList();
                 gameEvent.OpposingTeamDefencemenSteamID = string.Join(";", opposingDefencemen);
 
                 // Opposing team goalie
                 var opposingGoalies = opposingTeamPlayers.Where(p => GetPlayerPosition(p) == "G")
-                    .Select(p => $"=\"{p.SteamId.Value}\"").ToList();
+                    .Select(p => $"=\"{p.SteamId}\"").ToList();
                 gameEvent.OpposingTeamGoalieSteamID = string.Join(";", opposingGoalies);
             }
             catch (Exception ex) {
@@ -9852,7 +9975,7 @@ namespace StatsTooltip {
                 
                 // Build player stats (simplified - using same logic as game end handler)
                 foreach (string playerSteamId in allPlayerSteamIds) {
-                    Player player = PlayerManager.Instance.GetPlayerBySteamId(playerSteamId);
+                    Player player = PlayerRegistry.GetPlayerBySteamId(playerSteamId);
                     
                     string playerName = "";
                     string teamString = "spectator";
@@ -9864,7 +9987,7 @@ namespace StatsTooltip {
                     
                     // Get player name from current player object or last play-by-play event
                     if (player != null && player) {
-                        playerName = player.Username.Value.Value;
+                        playerName = player.Username;
                     } else {
                         var lastEvent = _playByPlayEvents
                             .LastOrDefault(e => e.PlayerSteamId == playerSteamId && !string.IsNullOrEmpty(e.PlayerName));
@@ -10229,11 +10352,11 @@ namespace StatsTooltip {
             string msg = content;
 
             if (msg.Trim().Equals("/statsversion", StringComparison.OrdinalIgnoreCase)) {
-                if (NetworkBehaviourSingleton<ChatManager>.Instance != null) {
+                if (StatsLive.Chat != null) {
                     ulong senderClientId = rpcParams.Receive.SenderClientId;
-                    Player senderPlayer = PlayerManager.Instance.GetPlayerByClientId(senderClientId);
-                    string senderName = (senderPlayer != null && !string.IsNullOrEmpty(senderPlayer.Username.Value.Value))
-                        ? senderPlayer.Username.Value.Value
+                    Player senderPlayer = PlayerRegistry.GetPlayerByClientId(senderClientId);
+                    string senderName = (senderPlayer != null && !string.IsNullOrEmpty(senderPlayer.Username))
+                        ? senderPlayer.Username
                         : $"Client {senderClientId}";
 
                     string senderVersionDisplay = "unknown";
@@ -10244,7 +10367,7 @@ namespace StatsTooltip {
                     }
 
                     string status = versionOk ? "✅" : "❌";
-                    NetworkBehaviourSingleton<ChatManager>.Instance.Server_BroadcastChatMessage(
+                    StatsLive.Chat.Server_BroadcastChatMessage(
                         $"Stats mod server version: {MOD_VERSION}. {senderName} is using {senderVersionDisplay} {status}");
                 }
                 return;
@@ -10252,20 +10375,20 @@ namespace StatsTooltip {
 
             if (msg.StartsWith("/endgame", StringComparison.OrdinalIgnoreCase)) {
                 ulong senderClientId = rpcParams.Receive.SenderClientId;
-                Player senderPlayer = PlayerManager.Instance.GetPlayerByClientId(senderClientId);
-                string senderSteamId = senderPlayer?.SteamId.Value.Value ?? "";
+                Player senderPlayer = PlayerRegistry.GetPlayerByClientId(senderClientId);
+                string senderSteamId = senderPlayer?.SteamId ?? "";
                 bool isAdmin = !string.IsNullOrEmpty(senderSteamId) &&
-                               MonoBehaviourSingleton<AdminManager>.Instance != null &&
-                               MonoBehaviourSingleton<AdminManager>.Instance.IsSteamIdAdmin(senderSteamId);
+                               StatsLive.Admin != null &&
+                               StatsLive.Admin.IsServerAdmin(senderClientId, senderSteamId);
                 if (!isAdmin) {
                     Logging.Log($"/endgame denied for client {senderClientId} (steamId={senderSteamId}) ? not an admin", ModServerConfig);
                     return;
                 }
 
-                if (GameManager.Instance != null && GameManager.Instance.Phase == GamePhase.Warmup) {
+                if (StatsLive.Game != null && StatsLive.Game.Phase == GamePhase.Warmup) {
                     Logging.Log("Early game end export command received during warmup - no game to export", ModServerConfig);
-                    if (NetworkBehaviourSingleton<ChatManager>.Instance != null) {
-                        NetworkBehaviourSingleton<ChatManager>.Instance.Server_BroadcastChatMessage("Cannot export stats during warmup - no game has started yet.");
+                    if (StatsLive.Chat != null) {
+                        StatsLive.Chat.Server_BroadcastChatMessage("Cannot export stats during warmup - no game has started yet.");
                     }
                     return;
                 }
@@ -10292,14 +10415,14 @@ namespace StatsTooltip {
                         Logging.Log($"Export requested via /endgame - Export limit disabled, exporting regardless of criteria", ModServerConfig);
                     }
                     ExportGameStats(forceExport: true);
-                    if (NetworkBehaviourSingleton<ChatManager>.Instance != null) {
+                    if (StatsLive.Chat != null) {
                         string gameReferenceId = !string.IsNullOrEmpty(_currentGameReferenceId) ? _currentGameReferenceId : DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");
                         string sanitizedFileHeader = StripHtmlTags(ModServerConfig.FileHeaderName);
                         string fullFileName = $"{sanitizedFileHeader}_{gameReferenceId}_stats";
-                        NetworkBehaviourSingleton<ChatManager>.Instance.Server_BroadcastChatMessage($"Game stats exported early - {fullFileName}");
+                        StatsLive.Chat.Server_BroadcastChatMessage($"Game stats exported early - {fullFileName}");
                     }
-                } else if (ModServerConfig.EnableExportLimit && NetworkBehaviourSingleton<ChatManager>.Instance != null) {
-                    NetworkBehaviourSingleton<ChatManager>.Instance.Server_BroadcastChatMessage($"Cannot export stats - Game does not meet criteria: {uniquePlayerCount} unique players (need 8+), {eventCount} events (need 300+)");
+                } else if (ModServerConfig.EnableExportLimit && StatsLive.Chat != null) {
+                    StatsLive.Chat.Server_BroadcastChatMessage($"Cannot export stats - Game does not meet criteria: {uniquePlayerCount} unique players (need 8+), {eventCount} events (need 300+)");
                 }
             }
         }
@@ -10586,7 +10709,7 @@ namespace StatsTooltip {
                                 QueueStatUpdate(Codebase.Constants.EXIT + targetEvent.PlayerSteamId, _exits[targetEvent.PlayerSteamId].ToString());
                                 
                                 // Track team exit stat
-                                Player exitPlayer = PlayerManager.Instance.GetPlayerBySteamId(targetEvent.PlayerSteamId);
+                                Player exitPlayer = PlayerRegistry.GetPlayerBySteamId(targetEvent.PlayerSteamId);
                                 if (exitPlayer != null && exitPlayer) {
                                     PlayerTeam playerTeam = exitPlayer.Team;
                                     if (!_teamExits.TryGetValue(playerTeam, out int _))
@@ -10602,7 +10725,7 @@ namespace StatsTooltip {
                                 QueueStatUpdate(Codebase.Constants.ENTRY + targetEvent.PlayerSteamId, _entries[targetEvent.PlayerSteamId].ToString());
                                 
                                 // Track team entry stat
-                                Player entryPlayer = PlayerManager.Instance.GetPlayerBySteamId(targetEvent.PlayerSteamId);
+                                Player entryPlayer = PlayerRegistry.GetPlayerBySteamId(targetEvent.PlayerSteamId);
                                 if (entryPlayer != null && entryPlayer) {
                                     PlayerTeam playerTeam = entryPlayer.Team;
                                     if (!_teamEntries.TryGetValue(playerTeam, out int _))
@@ -11085,10 +11208,6 @@ namespace StatsTooltip {
             return pct.ToString("0.0", CultureInfo.InvariantCulture) + "%";
         }
 
-        private static bool RulesetModEnabled() {
-            return _rulesetModEnabled != null && (bool)_rulesetModEnabled;
-        }
-
         private static string GetStarTagForChat(string playerSteamId) {
             if (_stars[1] == playerSteamId)
                 return $"{MEDAL_GOLD} ";
@@ -11166,7 +11285,7 @@ namespace StatsTooltip {
                 if (_sogLabels.TryGetValue(key, out Label label)) {
                     label.text = "0";
 
-                    Player currentPlayer = PlayerManager.Instance.GetPlayerBySteamId(key);
+                    Player currentPlayer = PlayerRegistry.GetPlayerBySteamId(key);
                     if (currentPlayer != null && currentPlayer && PlayerFunc.IsGoalie(currentPlayer))
                         label.text = GetGoalieSavePerc(0, 0);
                 }
@@ -11316,11 +11435,11 @@ namespace StatsTooltip {
                 }
 
                 // 4. Refresh all player tooltip stat labels (entries, passes, hits, etc.) from cleared dicts
-                if (PlayerManager.Instance != null) {
+                if (true) {
                     foreach (var kvp in new List<KeyValuePair<string, VisualElement>>(_playerTooltips)) {
                         if (kvp.Value == null)
                             continue;
-                        Player player = PlayerManager.Instance.GetPlayerBySteamId(kvp.Key);
+                        Player player = PlayerRegistry.GetPlayerBySteamId(kvp.Key);
                         if (player != null && player)
                             UpdateTooltipStats(kvp.Value, kvp.Key, player);
                     }

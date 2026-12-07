@@ -1,5 +1,4 @@
 ﻿using Codebase;
-using DG.Tweening;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -10,9 +9,10 @@ namespace StatsTooltip {
     /// </summary>
     internal class PuckRaycast : MonoBehaviour {
         private const int CHECK_EVERY_X_FRAMES = 6;
+        /// <summary>Small fixed pad beyond the puck edge so rays don't sit exactly on the collider surface.</summary>
+        private const float RAY_EDGE_PAD = 0.02f;
         //private readonly Vector3 TOP_VECTOR = new Vector3(0, 0.175f, 0);
         private readonly Vector3 ABOVE_GROUND_VECTOR = new Vector3(0, 0.001f, 0);
-        private readonly float RIGHT_OFFSET = Codebase.Constants.PUCK_RADIUS + 0.02f;
         private readonly Vector3 BOTTOM_VECTOR = new Vector3(0, -0.6f, 0);
         private readonly float MAX_DISTANCE = 26f;
         private readonly LayerMask _goalTriggerlayerMask = GetLayerMask("Goal Trigger"); // 15
@@ -79,8 +79,11 @@ namespace StatsTooltip {
 
             Vector3 direction = transform.position - _startingPosition;
 
-            Vector3 leftVector = transform.position + Vector3.Cross(Vector3.down, direction.normalized).normalized * RIGHT_OFFSET;
-            Vector3 rightVector = transform.position + Vector3.Cross(Vector3.up, direction.normalized).normalized * RIGHT_OFFSET;
+            // Live scale (CompetitivePuckTweaks / any other scaler) — do not cache; scale can be set after spawn.
+            float rightOffset = PuckFunc.GetEffectivePuckRadius(transform) + RAY_EDGE_PAD;
+
+            Vector3 leftVector = transform.position + Vector3.Cross(Vector3.down, direction.normalized).normalized * rightOffset;
+            Vector3 rightVector = transform.position + Vector3.Cross(Vector3.up, direction.normalized).normalized * rightOffset;
 
             /*_lineRendererBottomLeft.SetPosition(0, _rayBottomLeft.origin);
             _lineRendererBottomLeft.SetPosition(1, _rayBottomLeft.origin + (_rayBottomLeft.direction * MAX_DISTANCE));

@@ -50,7 +50,7 @@ namespace Codebase {
         /// <param name="team">PlayerTeam, team of the goalie.</param>
         /// <returns>Player, goalie found or null.</returns>
         public static Player GetTeamGoalie(PlayerTeam team) {
-            return PlayerManager.Instance.GetPlayersByTeam(team).FirstOrDefault(x => x.Role == PlayerRole.Goalie);
+            return PlayerRegistry.GetPlayersByTeam(team).FirstOrDefault(x => x.Role == PlayerRole.Goalie);
         }
 
         /// <summary>
@@ -59,7 +59,7 @@ namespace Codebase {
         /// <param name="team">PlayerTeam, opposing team of the goalie.</param>
         /// <returns>Player, goalie found or null.</returns>
         public static Player GetOtherTeamGoalie(PlayerTeam team) {
-            return PlayerManager.Instance.GetPlayersByTeam(TeamFunc.GetOtherTeam(team)).FirstOrDefault(x => x.Role == PlayerRole.Goalie);
+            return PlayerRegistry.GetPlayersByTeam(TeamFunc.GetOtherTeam(team)).FirstOrDefault(x => x.Role == PlayerRole.Goalie);
         }
 
         /// <summary>
