@@ -1,240 +1,136 @@
-# Export File Format Documentation
+# Stats Tooltip 2.07 export reference
 
-This document explains the structure and contents of the JSON and CSV files exported at the end of each game.
+The server writes one box score and one event file to the `stats` folder in its working directory. Join the files by the full prefix, including the server name and UTC game reference. Keep player IDs as strings.
 
----
+| File | Contents |
+| --- | --- |
+| `<header>_yyyyMMdd_HHmmss_stats.json` | Final player and team totals, scoring plays, game winner and stars |
+| `<header>_yyyyMMdd_HHmmss_playbyplay.csv` | Ordered plays, participant snapshots, control intervals and rink contacts |
 
-## File Naming Convention
+`FileHeaderName` follows the server name unless `UseCustomFileHeaderName` is enabled. A game needs at least one play. With the default `EnableExportLimit`, regular, manual and early exports need eight distinct primary player IDs and 300 primary events. Retracted calls, the final horn, possession intervals and extra observations like wall contacts do not count toward that threshold. `SaveEOGJSON` defaults to true. If it is false the server writes just the event CSV.
 
-Both files use the same `gameReferenceId` to ensure they can be matched:
-- **Format**: `{FileHeaderName}_stats_{gameReferenceId}.json` and `{FileHeaderName}_playbyplay_{gameReferenceId}.csv`
-- **gameReferenceId**: Generated at game start as `yyyyMMdd_HHmmss` (e.g., `20260103_100304`)
-- **Location**: Both files are saved in the `stats/` folder in the server directory
+The old research files `_gamestats.json`, `_gamestats.csv` and `latest_export.json` are retired. Puck’s live control, goal, assist and hit events still supply facts to the PHL scoring rules. The mod leaves old files alone. Replay recordings and their metadata come from PHL Replay.
 
----
+A manual snapshot closes the file with a temporary horn. The live game continues without that row. A natural finish announces a successful export only after all enabled writers succeed. If a write fails, the server can try again before returning to warmup or beginning another game. A file already present after a failure does not guarantee its partner is complete. Match both the prefix and the reference when reading a pair.
 
-## JSON File (`*_stats_*.json`)
+## Box score
 
-The JSON file contains **aggregated game statistics** - summary data for players and teams.
+The root contains `players` and `teamStats`. The JSON is the official Tooltip box score. Use the CSV for timing and subsequent analysis. A completed pass replaces its original touch row. A single play can also produce a shot, a goalie response or two perspectives of a battle.
 
-### Structure
+### Player fields
 
-```json
-{
-  "players": [ ... ],           // Array of player stat objects
-  "teamStats": { ... },          // Team-level statistics
-  "stars": [ ... ],              // Star selections (1st, 2nd, 3rd)
-  "gwg": "steamId",              // Game-winning goal scorer Steam ID
-  "gameTimeMinutes": 0.0         // Total game time in minutes
-}
+| Keys | Meaning |
+| --- | --- |
+| `steamId`, `name`, `team`, `position` | Identity and primary role. Team is Blue, Red or spectator. A player can change roles within one game. |
+| `goals`, `assists`, `sog`, `shotAttempts`, `homePlateSogs` | Official scoring credit, shots on goal, all attempts and the location subset of shots on goal |
+| `passes`, `passAttempts`, `passBreakups`, `pokeChecks` | Completions, completions plus credible misses, disruptions of passes and the goalie stick subset |
+| `stickChecks`, `hits`, `blocks` | A disrupted carrier, a Puck-confirmed hit and a skater taking a shot off target are separate actions. |
+| `turnovers`, `takeaways` | One charged loss per credited takeaway. The defender must secure control. |
+| `puckTouches`, `possessionTimeSeconds`, `timeOnIce` | Stick contacts and two clocks. The durations are seconds rounded to one decimal. |
+| `distanceSkated`, `goalieDistanceSkated` | Metres measured by Puck while playing. The first includes both roles. The second is the goalie portion. Omission means no measurement or no goalie stint. |
+| `goalieTimeOnIce`, `goaliePasses`, `goaliePossessionTimeSeconds` | Portions earned while in net. The player totals already include them. The optional `timeOnIceSource` gives `native` or `roster` when shift timing is unavailable. |
+| `faceoffWins`, `faceoffLosses`, `puckBattleWins`, `puckBattleLosses` | Individual outcomes. Undecided contests do not add a loss. |
+| `exits`, `entries` | Controlled defensive zone exits and offensive zone entries |
+| `plusMinus` | Skater shifts at goals. Goalie-only lines can omit this field. |
+| `shotsFaced`, `saves`, `goalsAllowed`, `saveperc` | Goaltending. Shots faced equal saves plus goals charged while that goalie was in net. The rate is a fraction and is stored as zero with no shots. Display no attempts as unavailable. |
+| `bodySaves`, `stickSaves`, `homePlateShotsFaced`, `homePlateSaves` | Body plus stick saves equal saves. The location totals overlap these counts. |
+
+Read the optional keys on mixed-role lines. An empty-net goal can earn an attacking shot without a shot faced for a goalie. A team goal can have no credited shooter.
+
+### Team fields
+
+Add `blue` or `red` directly to each suffix. For example, `blueTeamPossessionTime` is a number of seconds. Team possession includes confirmed teammate travel. Divide each team’s time by both credited times combined. Unclaimed seconds stay out of the denominator.
+
+| Category | Suffixes |
+| --- | --- |
+| Shooting | `TeamSogs`, `TeamSogsAg`, `ShotAttempts`, `HomePlateSogs` |
+| Passing | `TeamPasses`, `TeamPassesAg`, `PassAttempts`, `PassBreakups`, `PokeChecks` |
+| Defense | `StickChecks`, `Hits`, `Blocks`, `Takeaways`, `Turnovers` |
+| Contests | `FaceoffsWon`, `FaceoffsLost`, `PuckBattleWins` |
+| Transitions | `DZExits`, `DZExitsAllowed`, `OZEntries`, `OZEntriesAllowed` |
+| Possession | `TeamPossessionTime`, `TeamPossessionTimeAg` |
+
+The `Ag` and `Allowed` values mirror the other side. Team passes include goalies. Do not add poke checks to pass breakups a second time.
+
+| Other teamStats keys | Contents |
+| --- | --- |
+| `goals[]` | Each event has `gameTime` in elapsed seconds, `period`, scoring `team`, `scorer`, `primaryAssist`, `secondaryAssist`, `goalieId`, `emptyNet` and `gwg`. An uncredited player can be blank. |
+| `gwg` | The scorer ID of the winning goal if credited. Use the goal flag when the winning team has a goal without an individual scorer. A tie has no winning goal. |
+| `stars[]` | `Key` is the rank and `Value` is the player ID. The final scoreboard and exported stars use the same box score, including players who left. Equal scores sort by player ID. |
+| `gameTimeMinutes` | Recorded match length in minutes, including early endings and overtime |
+| `modVersion`, `gameReferenceId` | The writer version and the same reference as the CSV. Preserve the full file prefix across servers. |
+| `result` | When Puck supplies a matching final result, `winner`, `blueScore`, `redScore` and `forfeit` describe the official finish. The opponent of the forfeiting side wins even if behind on the scoreboard. No deciding goal is invented. An early snapshot can lack this object. |
+
+## Event file
+
+Read UTF-8 with optional BOM. Skip the `sep=,` line. Parse the header by name with a CSV reader. Some fields contain quoted commas. Legacy spreadsheet formatting can wrap a long ID as `="12345678901234567"`. Treat the digits as text. Split roster fields on semicolons and normalize each ID separately.
+
+The first 28 columns retain their positions. The current file has 36 columns. A blank can mean unknown or inapplicable. Do not fill missing observations from older versions with zero.
+
+| Columns in order | Interpretation |
+| --- | --- |
+| 1–4 `gameReferenceId`, `id`, `period`, `gameTime` | The game reference, zero-based row ID, game period and elapsed game seconds to three decimals |
+| 5–8 `team`, `teamInPossession`, `currentPlayInPossession`, `scoreState` | Event side, confirmed sequence side and index, and the score with the event side first. The sequence is a hint. For exact control use the intervals. |
+| 9–12 `name`, `zone`, `outcome`, `flags` | Lowercase event name, `dz`, `nz` or `oz` from the acting side, outcome and optional details |
+| 13–15 `xCoord`, `yCoord`, `zCoord` | World position in metres. Ordinary player rows round to a tenth. Y is height. Blue attacks toward negative Z. |
+| 16–18 `playerJersey`, `playerPosition`, `playerName` | Player details when available |
+| 19–21 `forcemagnitude`, `PlayerSpeed`, `PuckVelocity` | Legacy magnitude field, player speed in km/h and puck speed in m/s. The legacy field uses velocity magnitude on ordinary player rows. It cannot measure force or impulse. |
+| 22 `playerReferenceSteamID` | Acting player, blank where no individual receives credit |
+| 23–25 `teamForwardsSteamID`, `teamDefencemenSteamID`, `teamGoalieSteamID` | On-ice lineup for the event side. Blank observations cannot establish an empty net on their own. |
+| 26–28 `opposingTeamForwardsSteamID`, `opposingTeamDefencemenSteamID`, `opposingTeamGoalieSteamID` | Other side at that play |
+| 29–30 `localX`, `localZ` | Sheet-relative coordinates on translated ice. Fall back to the corresponding world coordinate independently. The blue lines are at ±13.11 m. |
+| 31–33 `vx`, `vy`, `vz` | Selected puck velocity vectors in m/s. Releases use outgoing motion. Rink impacts use incoming motion. |
+| 34–36 `nativeControl`, `lossReason`, `sourceGameTime` | Confirmed control marker `1`, the reason when known and an optional original time in seconds for a clock correction |
+
+### Order and timing
+
+Within a game, read by numeric `id`. The exporter orders by period, draw, play time and capture order. The final game marker comes last. A delayed save uses impact order. A pass uses its actual release. Roster and time follow the play that earned the credit.
+
+The visible clock can resume on a whole second or hold at zero during a live play. The exporter keeps `gameTime` nondecreasing and fills `sourceGameTime` when the original event time differs by at least half a millisecond. Use the source value for intervals within the same play. Sorting the entire game by it can move events across a restart. A 30 fps replay cannot settle ties between physics steps.
+
+### Reading the rows
+
+| Name | How to count it |
+| --- | --- |
+| `faceoff`, `faceoffoutcome` | The draw marker begins a new play. The participants get opposite outcomes when the first team gains control, otherwise both are neutral. |
+| `touch`, `pass` | Each is one stick touch. A confirmed pass replaces the sender’s touch and is a successful attempt. A neutral touch can precede a later confirming play by the same receiver. A `deflection` can leave a shot live. |
+| `passattempt` | A failed attempt only. Its separate observation leaves the original touch available. Sum with successful passes for all attempts. |
+| `passbreakup`, `pokecheck` | A disrupted feed. The flag records stick, body or mixed contact followed by `\|from=N` linking a failed attempt. Goalie stick pokes count once in the breakup total. A confirmed save takes precedence. |
+| `control` | One interval per gain with `end=<seconds>\|ms=<duration>` in flags. Sum the measured milliseconds for individual control. Clock stoppages can make subtraction inaccurate. The row intentionally omits a roster. |
+| `teamtravel` | Team-only time confirmed by a teammate. The sender is in the player column. Flags are `end=<seconds>\|ms=<duration>\|to=<receiver>`. Add `ms` to the side’s control milliseconds once. Neither player gets these seconds. |
+| `shift` | One continuous stint for a player, team and role. `playerPosition` is `S` or `G`, as on a control row. Use `ms` in the flags for the duration, even when the visible clock restarted on a whole second. The interval carries no roster snapshot. |
+| `stickcheck` | `stick\|from=N` references the opponent’s controlled touch. A meaningful stick disruption and loss within 0.25 seconds can qualify even if nobody gains possession. |
+| `turnover`, `takeaway` | Adjacent losing and winning perspectives at confirmation. A change of controller alone is insufficient. |
+| `puckbattle` | Two adjacent rows make one contest. Count a successful and failed pair once, or leave two neutral rows undecided. |
+| `shot` | One attempt per row. Outcomes are `missed`, `blocked`, `on net` or `goal`. The last two earn shots on goal. `HomePlate` and `Outside` refer to the origin. |
+| `block`, `save` | Companion responses. Count a successful save once using `Body` or `Stick`. A failed stop is excluded. No additional shot is implied. |
+| `goal`, `owngoal` | Count each goal once. An own goal names the conceding side in the CSV. The JSON always names the scoring side. Read `goalie=<id>` or `empty` and optional `a1=<id>` and `a2=<id>` credits in the pipe-delimited flags. |
+| `hit` | Count the successful initiator once. The receiver is the other perspective. |
+| `rinkimpact` | A surface observation with no acting player or roster. See below. |
+| `gameend` | The flags `feeds1\|zones1\|spans1\|goals1` signal pass, zone, interval and goal coverage, including zero counts. A known result adds `winner`, `blue` and `red` values, plus `forfeit` when applicable. |
+
+For control, travel and shift intervals use the elapsed fields for replay positioning and sum `ms` for duration. The JSON rounds player clocks once to tenths. Each CSV duration rounds to the nearest millisecond. The three interval types do not create touches, takeaways or lineup changes in the legacy SQL table.
+
+A slow loose handle can point toward goal without being a shot. The special case requires an active controller, a recent release under two metres from the defender, a slow path more than six metres and two seconds from goal, a measured stick impulse and prompt loss. A chance already recorded as a shot stays a shot. A goalie stop follows the ordinary goal-mouth test. Keep both genuine touches when a loose puck brushes the original carrier again.
+
+### Zone flags
+
+Use comma-separated `DZExit` and `OZEntry` tokens on confirmed touches and passes. A pass exit belongs to the passer with `passOut`. A pass entry belongs to the receiver with `passIn`. Count each flag once. On a continuous hold the puck must clear the line by 15 cm with the blade still touching. The release and new contact positions use the exact line.
+
+When measured during a hold, `exitAt=<seconds>` or `entryAt=<seconds>` gives the crossing time. This can precede a later pass release or follow the start of the touch. Retain both times. Without a measurement, the endpoints can only bound the crossing.
+
+### Rink contacts
+
+Read the pipe-separated fields in this order.
+
+```text
+surface|outX|outY|outZ|normalX|normalY|normalZ[|shared][|scored]
 ```
 
-### Player Stats (`players` array)
+Surfaces include `boards`, `post`, `crossbar`, `frame` and `net`. The game can label an overhead barrier as boards. PHLStats uses the height and normal to separate it. A shared step may include another impulse. Retain the velocities, but skip isolated reflection estimates. A scored contact can follow a goal by up to half a second. No rink impact creates player credit by itself.
 
-Each player object contains the following fields:
+## Verification
 
-#### All Players
-- **`steamId`** (string): Player's Steam ID
-- **`name`** (string): Player's username
-- **`team`** (string): "Blue", "Red", or "spectator"
-- **`position`** (string): Player position (e.g., "C", "LW", "RW", "LD", "RD", "G")
-- **`goals`** (int): Number of goals scored
-- **`assists`** (int): Number of assists
-- **`sog`** (int): Shots on goal
-- **`passes`** (int): Number of passes completed
-- **`exits`** (int): Defensive zone exits
-- **`entries`** (int): Offensive zone entries
-- **`hits`** (int): Number of hits
-- **`turnovers`** (int): Number of turnovers
-- **`takeaways`** (int): Number of takeaways
-- **`puckTouches`** (int): Total puck touches
-- **`possessionTimeSeconds`** (float): Total possession time in seconds (between consecutive touches)
-- **`timeOnIce`** (float): Time on ice in seconds (calculated from roster data)
-- **`faceoffWins`** (int): Faceoffs won
-- **`faceoffLosses`** (int): Faceoffs lost
+Use `python tooltip_audit.py <prefix>_stats.json` in the website checkout with both files side by side. The audit reads the companion CSV, checks the reference, recalculates counts and clocks, and returns a nonzero status on a difference. Puck’s integrated distance, player identity and fallback minutes remain box-score facts. Event sampling cannot reconstruct every movement or a missing shift.
 
-#### Skaters Only (additional fields)
-- **`plusMinus`** (int): Plus/minus rating (+1 for goals scored by team, -1 for goals allowed)
-
-#### Goalies Only (additional fields)
-- **`shotsFaced`** (int): Total shots faced
-- **`saves`** (int): Total saves made
-- **`saveperc`** (float): Save percentage (saves / shotsFaced)
-- **`bodySaves`** (int): Saves made with body
-- **`stickSaves`** (int): Saves made with stick
-
-### Team Stats (`teamStats` object)
-
-#### Blue Team Stats
-- **`blueTeamSogs`** (int): Blue team shots on goal
-- **`blueTeamSogsAg`** (int): Blue team shots on goal allowed (Red team's SOG)
-- **`blueTeamPasses`** (int): Blue team passes
-- **`blueTeamPassesAg`** (int): Blue team passes allowed (Red team's passes)
-- **`blueFaceoffsWon`** (int): Blue team faceoffs won
-- **`blueFaceoffsLost`** (int): Blue team faceoffs lost
-- **`blueTakeaways`** (int): Blue team takeaways
-- **`blueTurnovers`** (int): Blue team turnovers
-- **`blueDZExits`** (int): Blue team defensive zone exits
-- **`blueDZExitsAllowed`** (int): Blue team DZ exits allowed (Red team's exits)
-- **`blueOZEntries`** (int): Blue team offensive zone entries
-- **`blueOZEntriesAllowed`** (int): Blue team OZ entries allowed (Red team's entries)
-- **`blueTeamPossessionTime`** (float): Blue team total possession time in seconds
-- **`blueTeamPossessionTimeAg`** (float): Blue team possession time allowed (Red team's possession time)
-
-#### Red Team Stats
-- Same structure as Blue team stats, with `red` prefix instead of `blue`
-
-#### Goal Tracking
-- **`bluegoals`** (array of strings): Array of Steam IDs who scored each Blue goal (in order)
-- **`redgoals`** (array of strings): Array of Steam IDs who scored each Red goal (in order)
-- **`blueassists`** (array of strings): Array of Steam IDs who assisted each Blue goal (in order)
-- **`redassists`** (array of strings): Array of Steam IDs who assisted each Red goal (in order)
-
-### Other Fields
-- **`stars`** (array of strings): Steam IDs of 1st, 2nd, and 3rd star selections (in order)
-- **`gwg`** (string): Steam ID of the game-winning goal scorer (empty if no GWG)
-- **`gameTimeMinutes`** (float): Total game time in minutes (actual duration from events)
-  - Typically ~15.0 minutes for regulation games (3 periods × 5 minutes each)
-  - Will be longer for overtime games
-  - Will be shorter for early endings (forfeits)
-  - Calculated from the maximum `gameTime` value in all play-by-play events
-
----
-
-## CSV File (`*_playbyplay_*.csv`)
-
-The CSV file contains **event-by-event play-by-play data** - a chronological record of every event that occurred during the game.
-
-### Structure
-
-The CSV file has a header row and one row per event. Events are ordered chronologically by `gameTime`.
-
-### Columns
-
-1. **`gameReferenceId`** (string): Game reference ID (matches JSON filename)
-2. **`id`** (int): Sequential event ID (0, 1, 2, ...)
-3. **`period`** (int): Period number (1, 2, 3, 4+ for overtime)
-4. **`gameTime`** (float): Game time in seconds (0.000 to 900.000+)
-5. **`team`** (string): Team of the player who performed the event ("Blue", "Red", or empty)
-6. **`teamInPossession`** (string): Team that has possession of the puck ("Blue", "Red", or empty)
-7. **`currentPlayInPossession`** (string): Possession chain counter (increments for consecutive events by same team)
-8. **`scoreState`** (string): Score at time of event (e.g., "0-0", "1-0", "2-1")
-9. **`name`** (string): Event type name (see Event Types below)
-10. **`zone`** (string): Zone where event occurred ("dz", "nz", "oz")
-11. **`outcome`** (string): Event outcome (see Outcomes below)
-12. **`flags`** (string): Event flags (comma-separated, e.g., "OZEntry", "HomePlate", "Stick")
-13. **`xCoord`** (float): X coordinate of event position
-14. **`yCoord`** (float): Y coordinate of event position
-15. **`zCoord`** (float): Z coordinate of event position
-16. **`playerJersey`** (int): Player's jersey number
-17. **`playerPosition`** (string): Player's position ("C", "LW", "RW", "LD", "RD", "G")
-18. **`playerName`** (string): Player's username
-19. **`forcemagnitude`** (float): Force magnitude of the event (for shots/passes)
-20. **`PlayerSpeed`** (float): Player speed in km/h at time of event
-21. **`PuckVelocity`** (float): Puck velocity magnitude in m/s
-22. **`playerReferenceSteamID`** (string): Player's Steam ID
-23. **`teamForwardsSteamID`** (string): Comma-separated Steam IDs of forwards on player's team
-24. **`teamDefencemenSteamID`** (string): Comma-separated Steam IDs of defencemen on player's team
-25. **`teamGoalieSteamID`** (string): Steam ID of goalie on player's team
-26. **`opposingTeamForwardsSteamID`** (string): Comma-separated Steam IDs of forwards on opposing team
-27. **`opposingTeamDefencemenSteamID`** (string): Comma-separated Steam IDs of defencemen on opposing team
-28. **`opposingTeamGoalieSteamID`** (string): Steam ID of goalie on opposing team
-
-### Event Types (`name` column)
-
-- **`faceoff`**: Faceoff at start of period/after goal
-- **`faceoffoutcome`**: Faceoff win/loss outcome
-- **`touch`**: Player touched the puck
-- **`pass`**: Pass completed (converted from touch)
-- **`shot`**: Shot attempt or shot on goal
-- **`goal`**: Goal scored
-- **`save`**: Goalie save
-- **`block`**: Shot blocked by defender
-- **`hit`**: Player hit another player
-- **`takeaway`**: Takeaway (possession gained)
-- **`turnover`**: Turnover (possession lost)
-- **`puckbattle`**: Puck battle (multiple players contesting)
-- **`periodend`**: End of period
-
-### Event Outcomes (`outcome` column)
-
-- **`successful`**: Event was successful (default for most events)
-- **`failed`**: Event failed (e.g., failed block, failed faceoff)
-- **`neutral`**: Neutral outcome (e.g., puck battle)
-- **`attempt`**: Shot attempt (not yet confirmed as on net)
-- **`on net`**: Shot on goal (confirmed by raycast)
-- **`missed`**: Shot missed the net
-- **`blocked`**: Shot was blocked
-- **`goal`**: Shot resulted in goal
-- **`""`** (empty): No outcome specified (e.g., faceoff)
-
-### Event Flags (`flags` column)
-
-Flags are comma-separated and indicate additional event properties:
-
-- **`OZEntry`**: Offensive zone entry
-- **`DZExit`**: Defensive zone exit
-- **`HomePlate`**: Shot/save from home plate area (close to net)
-- **`Outside`**: Shot from outside home plate area
-- **`Stick`**: Save made with stick
-- **`Body`**: Save made with body
-- **`defending`**: Player defending in puck battle
-- **`contesting`**: Player contesting in puck battle
-
-### Roster Data (Columns 23-28)
-
-The last 6 columns contain roster snapshots at the time of each event:
-- **`teamForwardsSteamID`**: Forwards on the event player's team (comma-separated)
-- **`teamDefencemenSteamID`**: Defencemen on the event player's team (comma-separated)
-- **`teamGoalieSteamID`**: Goalie on the event player's team
-- **`opposingTeamForwardsSteamID`**: Forwards on the opposing team (comma-separated)
-- **`opposingTeamDefencemenSteamID`**: Defencemen on the opposing team (comma-separated)
-- **`opposingTeamGoalieSteamID`**: Goalie on the opposing team
-
-This roster data is used to calculate Time On Ice (TOI) by tracking when players enter/exit the ice.
-
----
-
-## Key Differences
-
-| Aspect | JSON File | CSV File |
-|--------|-----------|----------|
-| **Purpose** | Aggregated summary statistics | Event-by-event chronological data |
-| **Data Type** | Summary totals and averages | Individual event records |
-| **Use Case** | Quick stats lookup, leaderboards | Detailed analysis, replay reconstruction |
-| **Size** | Small (one object per player) | Large (one row per event, 300+ events) |
-| **Time Data** | Total possession time, TOI | Exact gameTime for each event |
-| **Position Data** | Single position per player | Position at time of each event |
-| **Roster Data** | Not included | Full roster snapshot per event |
-
----
-
-## Export Conditions
-
-Both files are only exported if:
-- **8+ unique players** participated in the game
-- **300+ events** were recorded
-
-If these conditions are not met, neither file is exported (prevents exporting incomplete/warmup games).
-
----
-
-## Usage Examples
-
-### JSON File
-- **Leaderboards**: Sort players by goals, assists, SOG, etc.
-- **Team Stats**: Compare team possession time, faceoff wins, etc.
-- **Player Profiles**: Display career stats aggregated across games
-- **Star Selections**: Identify top performers
-
-### CSV File
-- **Event Analysis**: Find all shots in a specific time period
-- **Zone Transition Analysis**: Track zone entries/exits over time
-- **Possession Chains**: Analyze possession sequences using `currentPlayInPossession`
-- **Replay Reconstruction**: Recreate game flow from event data
-- **TOI Calculation**: Calculate time on ice from roster changes
-- **Shot Location Analysis**: Analyze shot positions (xCoord, yCoord, zCoord)
-
----
-
-*Last Updated: January 2025*
+The [replay scoring tests](QA/ReplayScoring/README.md) exercise the scoring rules and export order. Keep derived shot assists, recoveries, interception links and rush classifications on the analysis side so the raw CSV can be reprocessed.

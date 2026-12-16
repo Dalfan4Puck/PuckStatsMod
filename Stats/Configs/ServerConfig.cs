@@ -22,6 +22,9 @@ namespace StatsTooltip.Configs {
         /// </summary>
         public bool LogInfo { get; set; } = true;
 
+        /// <summary>Opt into per-touch counter diagnostics. Game exports are unaffected.</summary>
+        public bool LogLiveCounters { get; set; } = false;
+
         /// <summary>
         /// Float, radius of a goalie. Make higher to augment the crease size for goalie save crease system.
         /// </summary>

@@ -10,7 +10,10 @@
 /Stats/obj/
 /Stats/libs/
 /Stats/bin/Release
-/Stats/bin/Release
+/Stats/bin/Debug/
+/QA/*/bin/
+/QA/*/obj/
+/QA/**/__pycache__/
 /packages/Newtonsoft.Json.13.0.4
 /Sounds/obj/Release
 /Sounds/bin/Release

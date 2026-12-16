@@ -5,8 +5,9 @@ using UnityEngine;
 
 namespace StatsTooltip
 {
-    // Shared across CompTweaksUnlimited, NetworkPerfServer, and StatsTooltip.
-    // Keep the Event_* names and dictionary keys identical in all three copies.
+    // Shared across CompTweaksUnlimited, NetworkPerfServer, and StatsTooltip over
+    // PHL.ModEventBus. Keep the Event_* names and dictionary keys identical in all
+    // copies.
     //
     // Each server-side mod claims itself and reports per-client handshake results.
     // The highest-priority live hub waits for names + late Hellos, then sends one
@@ -15,6 +16,7 @@ namespace StatsTooltip
     {
         internal const string EventReport = "Event_Dalf_ClientModVersion";
         internal const string EventClaim = "Event_Dalf_VersionHubClaim";
+        internal const string EventRelease = "Event_Dalf_VersionHubRelease";
 
         internal const string KeyCtu = "ctu";
         internal const string KeyNetPerf = "networkperf";
@@ -29,13 +31,15 @@ namespace StatsTooltip
         private const string ChatColor = "#e67e22";
 
         private static readonly Dictionary<string, Claim> _claims = new Dictionary<string, Claim>();
+        private static readonly Dictionary<string, Dictionary<string, object>> _ownClaims = new Dictionary<string, Dictionary<string, object>>();
         private static readonly Dictionary<ulong, ClientWatch> _clients = new Dictionary<ulong, ClientWatch>();
         private static readonly Queue<string> _broadcasts = new Queue<string>();
 
         private static Action<Dictionary<string, object>> _onReport;
         private static Action<Dictionary<string, object>> _onClaim;
-        private static Action<Dictionary<string, object>> _onConnected;
-        private static Action<Dictionary<string, object>> _onDisconnected;
+        private static Action<Dictionary<string, object>> _onRelease;
+        private static Action<ClientConnectedToServer> _onClientConnected;
+        private static Action<ClientDisconnectedFromServer> _onClientDisconnected;
 
         private static bool _started;
         private static int _myPriority;
@@ -72,12 +76,14 @@ namespace StatsTooltip
                 _leaderPriority = priority;
                 _onReport = OnReportEvent;
                 _onClaim = OnClaimEvent;
-                _onConnected = OnClientConnectedEvent;
-                _onDisconnected = OnClientDisconnectedEvent;
-                Codebase.ModEventBus.AddEventListener(EventReport, _onReport);
-                Codebase.ModEventBus.AddEventListener(EventClaim, _onClaim);
-                Codebase.ModEventBus.AddEventListener("Event_Everyone_OnClientConnected", _onConnected);
-                Codebase.ModEventBus.AddEventListener("Event_Everyone_OnClientDisconnected", _onDisconnected);
+                _onRelease = OnReleaseEvent;
+                _onClientConnected = OnClientConnectedToServer;
+                _onClientDisconnected = OnClientDisconnectedFromServer;
+                PHL.ModEventBus.AddEventListener(EventReport, _onReport);
+                PHL.ModEventBus.AddEventListener(EventClaim, _onClaim);
+                PHL.ModEventBus.AddEventListener(EventRelease, _onRelease);
+                EventManager.Subscribe(_onClientConnected);
+                EventManager.Subscribe(_onClientDisconnected);
                 EnsureHost();
             }
 
@@ -91,18 +97,25 @@ namespace StatsTooltip
                 { "displayName", displayName ?? modKey ?? "?" },
                 { "requiredVersion", requiredVersion ?? string.Empty },
             };
-            Codebase.ModEventBus.TriggerEvent(EventClaim, claim);
+            _ownClaims[modKey ?? string.Empty] = claim;
+            PHL.ModEventBus.TriggerEvent(EventClaim, claim);
         }
 
         internal static void Stop()
         {
             if (!_started) return;
-            Codebase.ModEventBus.RemoveEventListener(EventReport, _onReport);
-            Codebase.ModEventBus.RemoveEventListener(EventClaim, _onClaim);
-            Codebase.ModEventBus.RemoveEventListener("Event_Everyone_OnClientConnected", _onConnected);
-            Codebase.ModEventBus.RemoveEventListener("Event_Everyone_OnClientDisconnected", _onDisconnected);
+            PHL.ModEventBus.RemoveEventListener(EventReport, _onReport);
+            PHL.ModEventBus.RemoveEventListener(EventClaim, _onClaim);
+            PHL.ModEventBus.RemoveEventListener(EventRelease, _onRelease);
+            EventManager.Unsubscribe(_onClientConnected);
+            EventManager.Unsubscribe(_onClientDisconnected);
+
+            foreach (string key in new List<string>(_ownClaims.Keys))
+                PHL.ModEventBus.TriggerEvent(EventRelease, new Dictionary<string, object> { { "modKey", key } });
+
             _started = false;
             _claims.Clear();
+            _ownClaims.Clear();
             _clients.Clear();
             _broadcasts.Clear();
             DestroyHost();
@@ -117,7 +130,7 @@ namespace StatsTooltip
                 { "clientVersion", clientVersion ?? string.Empty },
                 { "status", outdated ? "outdated" : "ok" },
             };
-            Codebase.ModEventBus.TriggerEvent(EventReport, payload);
+            PHL.ModEventBus.TriggerEvent(EventReport, payload);
         }
 
         internal static bool IsOutdated(string clientVersion, string requiredVersion)
@@ -183,8 +196,31 @@ namespace StatsTooltip
             if (message.TryGetValue("priority", out rawPri) && rawPri != null)
                 claim.Priority = Convert.ToInt32(rawPri);
 
+            bool isNew = !_claims.ContainsKey(key);
             _claims[key] = claim;
             if (claim.Priority > _leaderPriority) _leaderPriority = claim.Priority;
+
+            // A hub that started after us missed our claim. Answer once per new key;
+            // hubs that already know us ignore the repeat, so this settles in one round.
+            if (isNew && !_ownClaims.ContainsKey(key))
+            {
+                foreach (Dictionary<string, object> own in new List<Dictionary<string, object>>(_ownClaims.Values))
+                    PHL.ModEventBus.TriggerEvent(EventClaim, own);
+            }
+        }
+
+        private static void OnReleaseEvent(Dictionary<string, object> message)
+        {
+            if (message == null) return;
+            object rawKey;
+            if (!message.TryGetValue("modKey", out rawKey)) return;
+            string key = rawKey as string;
+            if (string.IsNullOrEmpty(key) || _ownClaims.ContainsKey(key)) return;
+            if (!_claims.Remove(key)) return;
+
+            _leaderPriority = _myPriority;
+            foreach (KeyValuePair<string, Claim> kv in _claims)
+                if (kv.Value.Priority > _leaderPriority) _leaderPriority = kv.Value.Priority;
         }
 
         private static void OnReportEvent(Dictionary<string, object> message)
@@ -205,22 +241,15 @@ namespace StatsTooltip
             watch.Reports[key] = report;
         }
 
-        private static void OnClientConnectedEvent(Dictionary<string, object> message)
+        private static void OnClientConnectedToServer(ClientConnectedToServer message)
         {
-            if (message == null) return;
-            object rawId;
-            if (!message.TryGetValue("clientId", out rawId) || rawId == null) return;
-            ulong clientId = Convert.ToUInt64(rawId);
-            if (IsHostId(clientId)) return;
-            EnsureWatch(clientId, Time.unscaledTime);
+            if (IsHostId(message.ClientId)) return;
+            EnsureWatch(message.ClientId, Time.unscaledTime);
         }
 
-        private static void OnClientDisconnectedEvent(Dictionary<string, object> message)
+        private static void OnClientDisconnectedFromServer(ClientDisconnectedFromServer message)
         {
-            if (message == null) return;
-            object rawId;
-            if (!message.TryGetValue("clientId", out rawId) || rawId == null) return;
-            _clients.Remove(Convert.ToUInt64(rawId));
+            _clients.Remove(message.ClientId);
         }
 
         private static ClientWatch EnsureWatch(ulong clientId, float now)

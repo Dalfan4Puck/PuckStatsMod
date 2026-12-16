@@ -13,15 +13,18 @@ namespace StatsTooltip
     {
         // Vanilla nets sit on these local offsets. Used only to recover a sheet origin
         // from a goal; rink 1 then falls through to the raw world position.
-        private const float BlueNetLocalZ = 41.02f;
-        private const float RedNetLocalZ = -41.02f;
-        private const float NetLocalX = -0.38f;
+        private const float BlueNetLocalZ = 40.95f;
+        private const float RedNetLocalZ = -40.95f;
 
         private static Goal[] goals = System.Array.Empty<Goal>();
         private static float nextScan;
 
         internal static Vector3 ToLocal(Vector3 world)
         {
+            // The full playable surface fits inside this rectangle. In an ordinary
+            // match avoid scene searches and native transform reads completely.
+            if (Mathf.Abs(world.x) <= 23f && Mathf.Abs(world.z) <= 49f)
+                return world;
             Vector3 origin = NearestOrigin(world);
             if (origin.sqrMagnitude < 1f)
                 return world;
@@ -33,7 +36,7 @@ namespace StatsTooltip
             if (Time.unscaledTime >= nextScan)
             {
                 nextScan = Time.unscaledTime + 2f;
-                goals = Object.FindObjectsByType<Goal>(FindObjectsSortMode.None);
+                goals = Object.FindObjectsByType<Goal>();
             }
 
             float best = float.MaxValue;
@@ -47,10 +50,9 @@ namespace StatsTooltip
                 if (goal == null)
                     continue;
                 float netZ = goal.Team == PlayerTeam.Blue ? BlueNetLocalZ : RedNetLocalZ;
-                Vector3 candidate = new Vector3(
-                    goal.transform.position.x - NetLocalX,
-                    0f,
-                    goal.transform.position.z - netZ);
+                Vector3 candidate = goal.transform.position;
+                candidate.y = 0f;
+                candidate.z -= netZ;
                 float dx = world.x - candidate.x;
                 float dz = world.z - candidate.z;
                 float d = dx * dx + dz * dz;

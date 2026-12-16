@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <GameManaged Condition="'$(GameManaged)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Puck\Puck_Data\Managed</GameManaged>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Stats/SpeedDrag.cs" Link="SpeedDrag.cs" />
+    <Compile Include="../../Stats/GoalPosts.cs" Link="GoalPosts.cs" />
+    <Compile Include="../../Stats/QueueRecord.cs" Link="QueueRecord.cs" />
+    <Reference Include="Newtonsoft.Json" HintPath="$(GameManaged)\Newtonsoft.Json.dll" />
+    <Compile Include="../../Stats/FeedRules.cs" Link="FeedRules.cs" />
+    <Compile Include="../../Stats/RosterClock.cs" Link="RosterClock.cs" />
+    <Compile Include="../../Stats/ContactRules.cs" Link="ContactRules.cs" />
+    <Compile Include="../../Stats/ControlInterval.cs" Link="ControlInterval.cs" />
+    <Compile Include="../../Stats/PuckDuel.cs" Link="PuckDuel.cs" />
+    <Compile Include="../../Stats/RinkContact.cs" Link="RinkContact.cs" />
+    <Compile Include="../../Stats/BoardWire.cs" Link="BoardWire.cs" />
+    <Compile Include="../../Stats/ScoringRules.cs" Link="ScoringRules.cs" />
+    <Compile Include="../../Stats/PossessionLedger.cs" Link="PossessionLedger.cs" />
+    <Reference Include="Puck" HintPath="$(GameManaged)\Puck.dll" />
+    <Reference Include="Puck.Core" HintPath="$(GameManaged)\Puck.Core.dll" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(GameManaged)\UnityEngine.CoreModule.dll" />
+  </ItemGroup>
+</Project>

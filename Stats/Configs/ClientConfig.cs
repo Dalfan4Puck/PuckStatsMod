@@ -19,6 +19,9 @@ namespace StatsTooltip.Configs {
         /// </summary>
         public bool LogClientSideStats { get; set; } = false;
 
+        /// <summary>Allow a manual menu lookup on phlstats.com. No automatic lookups.</summary>
+        public bool ShowQueueRecords { get; set; } = false;
+
         /// <summary>
         /// String, name of the mod.
         /// </summary>
