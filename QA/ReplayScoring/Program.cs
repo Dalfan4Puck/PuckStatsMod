@@ -43,6 +43,20 @@ if (args.Length == 3 && args[0] == "--review") {
 }
 
 {
+    var game = new ExportActivity();
+    for (int i=0; i<298; ++i) game.Record((i%7).ToString());
+    game.Record("7");
+    Check("299 events stay below the limit even with eight players", !game.MeetsLimit && game.Players==8);
+    game.Record("0");
+    Check("both battle participants can bring a game to 300", game.MeetsLimit && game.Events==300 && game.Players==8);
+    var shortRoster = new ExportActivity();
+    for (int i=0; i<300; ++i) shortRoster.Record((i%7).ToString());
+    shortRoster.Record("");
+    shortRoster.Record(null);
+    Check("anonymous plays and repeats cannot supply the eighth player", !shortRoster.MeetsLimit && shortRoster.Players==7);
+}
+
+{
     Check("only public Steam ID format accepted for PHL lookup",QueueRecord.ValidId("76560000000000000") &&
         !QueueRecord.ValidId(null) && !QueueRecord.ValidId("7656000000000000/") &&
         !QueueRecord.ValidId("Bot") && !QueueRecord.ValidId("765600000000000000"));

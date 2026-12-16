@@ -104,21 +104,23 @@ namespace StatsTooltip {
             int before = _playByPlayEvents.Count;
             try {
                 Control.Flush(Time.timeAsDouble);
-                int eventCount = 0;
-                var actors = new HashSet<string>();
+                var activity = new ExportActivity();
                 float latest = 0;
                 int period = 1;
                 bool hasEnd = false;
-                foreach (var row in _playByPlayEvents) {
-                    if (row.Retracted) continue;
+                // 1.38 stored both battle participants in the main list. Keep
+                // counting them, without letting telemetry qualify a short game.
+                foreach (var row in _playByPlayEvents.Concat(battleRows)) {
+                    // A provisional block can be reclassified in place.
+                    if (row.Retracted || row.EventType == PlayByPlayEventType.StickCheck) continue;
                     if (row.EventType == PlayByPlayEventType.GameEnd) { hasEnd = true; continue; }
-                    ++eventCount;
-                    if (!string.IsNullOrEmpty(row.PlayerSteamId)) actors.Add(row.PlayerSteamId);
+                    activity.Record(row.PlayerSteamId);
                     latest = Math.Max(latest, row.ExportTime);
                     period = Math.Max(period, row.Period);
                 }
-                int uniquePlayerCount = actors.Count;
-                bool meetsCriteria = !ModServerConfig.EnableExportLimit || (uniquePlayerCount >= 8 && eventCount >= 300);
+                int uniquePlayerCount = activity.Players;
+                int eventCount = activity.Events;
+                bool meetsCriteria = !ModServerConfig.EnableExportLimit || activity.MeetsLimit;
                 if (eventCount == 0 || !meetsCriteria) {
                     string reason = eventCount == 0 ? "No recorded plays" :
                         $"{uniquePlayerCount} unique players (need 8+), {eventCount} events (need 300+)";

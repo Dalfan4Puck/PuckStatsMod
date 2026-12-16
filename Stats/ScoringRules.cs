@@ -1,7 +1,20 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace StatsTooltip {
+    internal sealed class ExportActivity {
+        private readonly HashSet<string> actors = new HashSet<string>();
+        internal int Events { get; private set; }
+        internal int Players => actors.Count;
+        internal bool MeetsLimit => Players >= 8 && Events >= 300;
+
+        internal void Record(string actor) {
+            ++Events;
+            if (!string.IsNullOrEmpty(actor)) actors.Add(actor);
+        }
+    }
+
     internal static class ExportOrder {
         // A shot discovered only when a stop is confirmed needs an order slot
         // before the impact, even when a rebound has already been recorded.

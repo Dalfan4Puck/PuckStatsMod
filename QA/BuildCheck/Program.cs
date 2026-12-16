@@ -79,6 +79,16 @@ foreach (string path in args.Skip(2)) {
             var callbacks = type.Methods.Where(m => m.Name is "Prefix" or "Postfix").ToArray();
             if (callbacks.Length == 0 || callbacks.Any(m => !m.IsStatic)) Fail("Invalid callback " + type.Name);
             foreach (var callback in callbacks) {
+                if (name == "RecordPassAttempted") {
+                    // Debug can put a sequence-point nop before the protected region.
+                    var code = callback.Body.Instructions;
+                    var first = code.First(i => i.OpCode.Code != Mono.Cecil.Cil.Code.Nop);
+                    var attempt = code.FirstOrDefault(i => i.Operand is MethodReference m && m.Name == "MarkAttempt");
+                    if (attempt == null || !callback.Body.ExceptionHandlers.Any(h =>
+                        h.CatchType?.FullName == "System.Exception" && h.TryStart.Offset <= first.Offset &&
+                        attempt.Offset < h.TryEnd.Offset))
+                        Fail("Pass tracking must guard the postfix through MarkAttempt");
+                }
                 foreach (var arg in callback.Parameters) {
                     ++bindings;
                     string key = arg.Name;

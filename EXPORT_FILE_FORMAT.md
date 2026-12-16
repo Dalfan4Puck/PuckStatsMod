@@ -2,12 +2,20 @@
 
 The server writes one box score and one event file to the `stats` folder in its working directory. Join the files by the full prefix, including the server name and UTC game reference. Keep player IDs as strings.
 
+## Upgrading from 1.38
+
+Update both PHLStats importers and the pbp-9 reducer before switching the server. Check that the legacy lineup reader skips `shift`, `control` and `teamtravel` rows. Their blank roster columns carry no lineup information. Preserve those rows in the full event source. A goal with an explicit empty `scorer` counts for its team and gives no player a goal.
+
+Make the 2.07 client available before enabling the new server build. The server requires the 2.00 scoreboard protocol or newer. Players still running 1.38 receive an update notice until they update and restart Puck.
+
+## Files
+
 | File | Contents |
 | --- | --- |
 | `<header>_yyyyMMdd_HHmmss_stats.json` | Final player and team totals, scoring plays, game winner and stars |
 | `<header>_yyyyMMdd_HHmmss_playbyplay.csv` | Ordered plays, participant snapshots, control intervals and rink contacts |
 
-`FileHeaderName` follows the server name unless `UseCustomFileHeaderName` is enabled. A game needs at least one play. With the default `EnableExportLimit`, regular, manual and early exports need eight distinct primary player IDs and 300 primary events. Retracted calls, the final horn, possession intervals and extra observations like wall contacts do not count toward that threshold. `SaveEOGJSON` defaults to true. If it is false the server writes just the event CSV.
+`FileHeaderName` follows the server name unless `UseCustomFileHeaderName` is enabled. A game needs at least one play. With the default `EnableExportLimit`, regular, manual and early exports need eight distinct player IDs and 300 qualifying events. As in 1.38, a puck battle contributes two rows, one per participant. Both IDs count toward the player minimum. Retracted calls, the final horn, incomplete pass attempts, breakups, pokes, stick checks, rink impacts and time intervals do not qualify. `SaveEOGJSON` defaults to true. If it is false the server writes just the event CSV.
 
 The old research files `_gamestats.json`, `_gamestats.csv` and `latest_export.json` are retired. Puck’s live control, goal, assist and hit events still supply facts to the PHL scoring rules. The mod leaves old files alone. Replay recordings and their metadata come from PHL Replay.
 

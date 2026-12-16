@@ -78,12 +78,16 @@ namespace StatsTooltip {
         internal static class PassAttemptPatch {
             [HarmonyPostfix]
             private static void Postfix(MatchStatistics __instance, PlayerSnapshot __0) {
-                var row = _released;
-                if (row == null || row.MissedFeed != null || !__instance.IsRecording ||
-                    !ServerFunc.IsDedicatedServer() || !IsLive(_matchPuck) ||
-                    row.PlayerSteamId != __0.SteamId || row.PlayerTeam != (int)__0.Team ||
-                    _attempt != null || Time.fixedTimeAsDouble - _releasedAt >= 6) return;
-                MarkAttempt(row);
+                try {
+                    var row = _released;
+                    if (row == null || row.MissedFeed != null || !__instance.IsRecording ||
+                        !ServerFunc.IsDedicatedServer() || !IsLive(_matchPuck) ||
+                        row.PlayerSteamId != __0.SteamId || row.PlayerTeam != (int)__0.Team ||
+                        _attempt != null || Time.fixedTimeAsDouble - _releasedAt >= 6) return;
+                    MarkAttempt(row);
+                } catch (System.Exception ex) {
+                    Logging.LogError("Pass attempt tracking failed. " + ex, ModServerConfig);
+                }
             }
         }
 
