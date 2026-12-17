@@ -146,6 +146,12 @@ namespace StatsTooltip {
                 Time.fixedTimeAsDouble - _receivedAt > 3.0) return;
             CancelMiss(source);
             source.EventType = PlayByPlayEventType.Pass;
+            // A confirmed one-touch outlet can precede any individual carry.
+            if (_trackingFaceoffOutcome) {
+                // Honor an earlier sustained carry even if nobody opened the board.
+                Control.Flush(Time.timeAsDouble);
+                SettleDraw((PlayerTeam)source.PlayerTeam);
+            }
             ConfirmDuelOutlet(source);
             Confirm(source);
             string id = source.PlayerSteamId;

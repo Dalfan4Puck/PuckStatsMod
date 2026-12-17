@@ -304,8 +304,8 @@ Check("turnover", !ScoringRules.CompletedPass(false,true,false,1));
 Check("stickhandling", !ScoringRules.CompletedPass(true,false,false,1));
 Check("stale touch", !ScoringRules.CompletedPass(true,true,false,6));
 
-Check("3126 draw 653 follows blue control", ScoringRules.DrawOutcome(PlayerTeam.Blue,PlayerTeam.Blue)=="successful");
-Check("3126 opposing center loses", ScoringRules.DrawOutcome(PlayerTeam.Red,PlayerTeam.Blue)=="failed");
+Check("3126 draw 653 Red #22 wins", ScoringRules.DrawOutcome(PlayerTeam.Red,PlayerTeam.Red)=="successful");
+Check("3126 Bucky loses the draw", ScoringRules.DrawOutcome(PlayerTeam.Blue,PlayerTeam.Red)=="failed");
 Check("3115 period ends without control", ScoringRules.DrawOutcome(PlayerTeam.Blue,PlayerTeam.None)=="neutral");
 Check("no phantom red draw", ScoringRules.DrawOutcome(PlayerTeam.Red,PlayerTeam.None)=="neutral");
 Check("3125 center skating off line at tick 14409", !OnTarget(new(-10.7829f,.076f,34.2366f),new(3.5176f,0,8.1211f)));

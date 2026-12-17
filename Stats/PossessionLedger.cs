@@ -11,13 +11,20 @@ namespace StatsTooltip {
         private const double SecureLimit = 1.5;
         private const double ChallengeLimit = 0.6;
         private const double PressureLimit = 0.2;
+        private const double DrawHoldSeconds = 0.2;
         private readonly Action<string, PlayerTeam, double> credit;
         internal delegate void Travel(string sender, string recipient, PlayerTeam team, float start, double duration, double end);
         private readonly Travel travel;
         private float leftClock, relayClock;
         internal string Owner { get; private set; }
         internal PlayerTeam Team { get; private set; } = PlayerTeam.None;
-        private double since;
+        private double since, gainedAt;
+        // A draw can generate a native three-tap claim while both centers
+        // are still fighting for the puck. Require one continuous carry past
+        // the 200 ms challenge window, or confirmed team travel on a pass.
+        // Flushing a scoreboard snapshot must never restart that window.
+        internal bool SecuresDraw(string creditedPlayer) =>
+            creditedPlayer == null || (Owner == creditedPlayer && since >= gainedAt + DrawHoldSeconds);
         private string challenger;
         private double challengedAt;
         private string passer, receiver, relay;
@@ -214,7 +221,7 @@ namespace StatsTooltip {
             Owner = id;
             OwnerShot = afterStop;
             Team = team;
-            since = now;
+            gainedAt = since = now;
             return loser;
         }
     }

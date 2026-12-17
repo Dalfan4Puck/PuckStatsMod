@@ -13,7 +13,7 @@ Puck and Earlier Tooltip show the original calls. PHL 2.07 shows how we’d scor
 | A goalie gets a stick on a pass across the crease. The pass would have gone wide. | ✓ Pass attempt | × Shot on goal and save | ✓ Pass attempt and a **goalie poke check** |
 | A winger receives a pass along the boards and drops it back in under half a second. | × One pass straight to the final receiver | ✓ Two completed passes | ✓ Two completed passes. The winger receives the first and makes the second. |
 | A defender knocks the puck off a carrier’s stick. The puck is still about three seconds from goal. | × Shot attempt and block | Both touches recorded. Stick checks were unavailable. | ✓ A **stick check** for the defender |
-| Both centers touch the puck. Blue gets control first. | ✓ Blue wins | × Red wins | ✓ Blue wins. **First control decides the draw.** |
+| Blue #17 Bucky knocks the puck loose. Red #22 recovers it and skates away. | × Blue wins | ✓ Red wins | ✓ Red #22 wins. **Team possession decides the draw.** |
 | A player flips the puck over the net and a teammate scores at the buzzer. | × Pass credited to an earlier player | ✓ Pass credited to the player behind the net | ✓ The player behind the net gets the pass. **The goal stays before the next draw** in the play log. |
 
 The replays show 30 frames per second. The game can record several touches between frames. We used the game logs to check touch order.
@@ -118,7 +118,7 @@ The winner is the goal that put the winning team one ahead of the losing team’
 
 **Faceoffs**
 
-The first team to control the puck wins the faceoff. The centers get the win and loss. If the whistle comes first, neither gets a result.
+The team that comes away with the puck wins. Any teammate can secure it by keeping control for 0.2 seconds or completing a pass. The two centers get the win and loss. If play stops while the puck is still loose, the draw stays neutral.
 
 **Ice time and position changes**
 

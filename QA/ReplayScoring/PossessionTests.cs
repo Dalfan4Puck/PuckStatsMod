@@ -7,6 +7,43 @@ using StatsTooltip;
 internal static class PossessionTests {
     internal static void Run(Action<string, bool> check) {
         const PlayerTeam b = PlayerTeam.Blue, r = PlayerTeam.Red;
+        PlayerTeam draw = PlayerTeam.None;
+        PossessionLedger opening = null;
+        opening = new PossessionLedger((id, side, seconds) => {
+            if (draw == PlayerTeam.None && opening.SecuresDraw(id)) draw = side;
+        });
+        // NA Ranked 3126, draw 653. Puck gives Bucky a short control interval.
+        opening.Touch("17", b, true, 849.683);
+        opening.Touch("22", r, true, 849.803);
+        opening.Gain("17", b, 850.218);
+        opening.Flush(850.28);
+        opening.Lose("17", 850.342, false, false, false);
+        check("3126 first touch and 124 ms Blue claim leave draw open", draw == PlayerTeam.None);
+        opening.Gain("22", r, 852.355);
+        opening.Flush(852.485);
+        check("loose time and earlier Blue control do not count for Red", draw == PlayerTeam.None);
+        opening.Flush(852.565);
+        check("3126 Red carry survives scoreboard reads", draw == r);
+        opening.End(854.375);
+        opening.Gain("blue wing", b, 855);
+        opening.End(856);
+        check("subsequent turnover cannot flip a decided draw", draw == r);
+        draw = PlayerTeam.None;
+        opening.Gain("17", b, 1);
+        opening.Lose("17",1.08,false,true,false);
+        opening.Touch("wing",b,true,1.15);
+        opening.Gain("wing",b,1.18);
+        check("quick completed outlet secures the draw for the passer's team", draw == b);
+        opening.End(1.21);
+        draw = PlayerTeam.None;
+        opening.Gain("22",r,3);
+        opening.End(3.12);
+        opening.Gain("22",r,4);
+        opening.End(4.12);
+        check("two separate short claims and a whistle leave the draw neutral", draw == PlayerTeam.None);
+        opening.Gain("wing", b, 5);
+        opening.End(5.2);
+        check("a winger can secure possession for the center at the threshold", draw == b);
         double individual = 0, team = 0;
         var ledger = new PossessionLedger((id, side, secs) => {
             team += secs;

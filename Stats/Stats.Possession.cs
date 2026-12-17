@@ -15,6 +15,7 @@ namespace StatsTooltip {
         private static double lossStep;
 
         private static void CreditControl(string id, PlayerTeam team, double seconds) {
+            if (_trackingFaceoffOutcome && Control.SecuresDraw(id)) SettleDraw(team);
             // A completed pass adds only team time. Loose time is unassigned.
             if (id != null) {
                 _possessionTimeSeconds.TryGetValue(id, out double individual);
@@ -186,7 +187,6 @@ namespace StatsTooltip {
             if (winner.Team != PlayerTeam.Blue && winner.Team != PlayerTeam.Red) return;
             defendersAtLoss.Clear();
             if (overlapSource != null && id != overlapSource.PlayerSteamId) overlapSource = null;
-            SettleDraw(winner.Team);
             drawArea = false;
             DecideDuel(Time.fixedTimeAsDouble, id, gained: true);
             ConfirmPlayer(winner);
