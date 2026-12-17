@@ -17,58 +17,49 @@ namespace StatsTooltip {
         public static ChatManager Chat => Singleton<ChatManager>();
         public static AdminManager Admin => Singleton<AdminManager>();
 
-        public static UIScoreboard Scoreboard =>
-            UnityEngine.Object.FindAnyObjectByType<UIScoreboard>(FindObjectsInactive.Include);
+        // StandardGameMode sets the result before announcing GameOver. Read
+        // it once, and keep no reference to the native per-player statistics.
+        internal static GameResult FinishedResult(int blue, int red) {
+            try {
+                var manager = Singleton<GameModeManager>();
+                if (!manager) return null;
+                const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+                var mode = typeof(GameModeManager).GetField("selectedGameMode",flags)?.GetValue(manager);
+                if (mode?.GetType().GetField("gameResult",flags)?.GetValue(mode) is GameResult result)
+                    return CopyResult(result,blue,red);
+            } catch (Exception ex) {
+                Debug.LogWarning("Stats Tooltip could not read the final result. " + ex.Message);
+            }
+            return null;
+        }
+
+        internal static GameResult CopyResult(GameResult result, int blue, int red) {
+            if (result == null || result.blueScore != blue || result.redScore != red ||
+                (result.winningTeam != PlayerTeam.Blue && result.winningTeam != PlayerTeam.Red)) return null;
+            return new GameResult { winningTeam = result.winningTeam, forfeit = result.forfeit,
+                blueScore = blue, redScore = red };
+        }
+
+        private static UIScoreboard currentBoard;
+        public static UIScoreboard Scoreboard => currentBoard ? currentBoard :
+            (currentBoard = UnityEngine.Object.FindAnyObjectByType<UIScoreboard>(FindObjectsInactive.Include));
+
+        private static readonly FieldInfo RowsField = typeof(UIScoreboard).GetField("playerRows",
+            BindingFlags.Instance | BindingFlags.NonPublic);
 
         public static UIGameState GameStateUi =>
             UnityEngine.Object.FindAnyObjectByType<UIGameState>(FindObjectsInactive.Include);
 
-        public static int TickRate {
-            get {
-                int frame = Server.FrameRate;
-                if (frame > 0)
-                    return frame;
-                float dt = Time.fixedDeltaTime;
-                if (dt <= 0f)
-                    return 60;
-                return Mathf.Max(1, Mathf.RoundToInt(1f / dt));
-            }
-        }
-
-        public static string ServerName => Server.Name.ToString();
-
-        public static Server Server {
-            get {
-                ServerManager manager = Singleton<ServerManager>();
-                if (manager == null)
-                    return default;
-
-                FieldInfo field = typeof(ServerManager).GetField("Server", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                object raw = field?.GetValue(manager);
-                if (raw is Server direct)
-                    return direct;
-
-                PropertyInfo value = raw?.GetType().GetProperty("Value");
-                if (value?.GetValue(raw) is Server boxed)
-                    return boxed;
-
-                return default;
-            }
-        }
-
-        public static List<Player> GetSpawnedPlayers(PlayerTeam team, bool includeReplay = false) {
-            return PlayerRegistry.GetPlayersByTeam(team, includeReplay)
-                .Where(player => player != null && player.IsCharacterSpawned)
-                .ToList();
-        }
+        public static string ServerName => GlobalStateManager.Server.Name.ToString();
+        private static readonly FieldInfo WindowField = typeof(UIScoreboard).GetField("scoreboard",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 
         public static VisualElement ScoreboardWindow(UIScoreboard scoreboard) {
             if (scoreboard == null)
                 return null;
 
             try {
-                FieldInfo field = typeof(UIScoreboard).GetField("scoreboard", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-                if (field?.GetValue(scoreboard) is VisualElement window)
+                if (WindowField?.GetValue(scoreboard) is VisualElement window)
                     return window;
             }
             catch { }
@@ -76,62 +67,19 @@ namespace StatsTooltip {
             return scoreboard.View != null ? scoreboard.View.Q("Scoreboard") : null;
         }
 
-        public static VisualElement ScoreboardHeader(UIScoreboard scoreboard) {
-            VisualElement window = ScoreboardWindow(scoreboard);
-            if (window == null)
-                return null;
-
-            VisualElement table = window.Q("Players");
-            return table?.Q("TableHeader")
-                ?? table?.Q("Header")
-                ?? window.Q("Content")?.Q("TableHeader")
-                ?? window.Q("Content")?.Q("Header");
-        }
-
-        public static Dictionary<Player, VisualElement> PlayerRowMap(UIScoreboard scoreboard) {
-            Dictionary<Player, VisualElement> map = new Dictionary<Player, VisualElement>();
-            if (scoreboard == null)
-                return map;
-
-            foreach (Player player in PlayerRegistry.GetPlayers()) {
-                if (player == null)
-                    continue;
-                if (TryGetPlayerRow(scoreboard, player, out VisualElement row))
-                    map[player] = row;
-            }
-
-            return map;
-        }
+        // The current build exposes TableRows<T>. Resolve the private field once
+        // per render. Avoid MethodInfo.Invoke, argument arrays and boxing per row.
+        public static TableRows<Player> ScoreboardRows(UIScoreboard scoreboard) =>
+            scoreboard ? RowsField?.GetValue(scoreboard) as TableRows<Player> : null;
 
         public static bool TryGetPlayerRow(UIScoreboard scoreboard, Player player, out VisualElement row) {
             row = null;
-            if (scoreboard == null || player == null)
-                return false;
-
-            object rows = typeof(UIScoreboard).GetField("playerRows", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(scoreboard);
-            if (rows == null)
-                return false;
-
-            MethodInfo tryGet = rows.GetType().GetMethod("TryGetRow");
-            if (tryGet == null)
-                return false;
-
-            object[] args = { player, null };
-            bool found = (bool)tryGet.Invoke(rows, args);
-            row = args[1] as VisualElement;
-            return found && row != null;
+            var rows = ScoreboardRows(scoreboard);
+            return rows != null && player && rows.TryGetRow(player, out row);
         }
 
         public static void SortScoreboard(UIScoreboard scoreboard, Comparison<Player> comparison) {
-            if (scoreboard == null || comparison == null)
-                return;
-
-            object rows = typeof(UIScoreboard).GetField("playerRows", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(scoreboard);
-            if (rows == null)
-                return;
-
-            MethodInfo sort = rows.GetType().GetMethod("Sort", new[] { typeof(Comparison<Player>) });
-            sort?.Invoke(rows, new object[] { comparison });
+            if (comparison != null) ScoreboardRows(scoreboard)?.Sort(comparison);
         }
 
         static EventListener _gameEvents;
@@ -141,25 +89,24 @@ namespace StatsTooltip {
                 return;
 
             _gameEvents = new EventListener();
-            _gameEvents.Subscribe<ClientConnectedToServer>(message =>
-                ModEventBus.TriggerEvent("Event_Everyone_OnClientConnected", One("clientId", message.ClientId)));
-            _gameEvents.Subscribe<ClientDisconnectedFromServer>(message =>
-                ModEventBus.TriggerEvent("Event_Everyone_OnClientDisconnected", One("clientId", message.ClientId)));
-            _gameEvents.Subscribe<PlayerGameStateChanged>(message =>
-                ModEventBus.TriggerEvent("Event_Everyone_OnPlayerGameStateChanged", new Dictionary<string, object> {
-                    { "player", message.Player },
-                    { "oldGameState", message.OldGameState },
-                    { "newGameState", message.NewGameState },
-                }));
-            _gameEvents.Subscribe<GameStateChanged>(message =>
-                ModEventBus.TriggerEvent("Event_Everyone_OnGameStateChanged", new Dictionary<string, object> {
-                    { "oldGameState", message.OldGameState },
-                    { "newGameState", message.NewGameState },
-                }));
-            _gameEvents.Subscribe<ClientStopped>(message =>
-                ModEventBus.TriggerEvent("Event_OnClientStopped", new Dictionary<string, object> {
-                    { "wasHost", message.WasHost },
-                }));
+            if (ServerFunc.IsDedicatedServer()) {
+                PhysicsManager.OnBeforeSimulate += Stats.BeforeFlightStep;
+                _gameEvents.Subscribe<PuckControlGained>(Stats.PossessionGained);
+                _gameEvents.Subscribe<PuckControlLost>(Stats.PossessionLost);
+                _gameEvents.Subscribe<PuckTouched>(Stats.PossessionTouch);
+                _gameEvents.Subscribe<PuckReleased>(Stats.PossessionRelease);
+                _gameEvents.Subscribe<PuckDespawned>(Stats.PossessionDespawned);
+                _gameEvents.Subscribe<GameStateChanged>(message =>
+                    Stats.Event_Everyone_OnGameStateChanged(message.NewGameState));
+                _gameEvents.Subscribe<ClientConnectedToServer>(message => Stats.Event_OnClientConnected(message.ClientId));
+                _gameEvents.Subscribe<ClientDisconnectedFromServer>(message => Stats.Event_OnClientDisconnected(message.ClientId));
+                _gameEvents.Subscribe<PlayerGameStateChanged>(Stats.Event_OnPlayerRoleChanged);
+                _gameEvents.Subscribe<StickSpawned>(message => Stats.UpdateShift(message.Stick.Player, false));
+                _gameEvents.Subscribe<StickDespawned>(message => Stats.UpdateShift(message.Stick.Player, true));
+                _gameEvents.Subscribe<PlayerDespawned>(message => Stats.UpdateShift(message.Player, true));
+            } else {
+                _gameEvents.Subscribe<ClientStopped>(message => Stats.Event_Client_OnClientStopped());
+            }
             _gameEvents.Subscribe<PlayerDespawned>(message => {
                 if (message.Player == null)
                     return;
@@ -168,30 +115,30 @@ namespace StatsTooltip {
         }
 
         public static void StopGameEvents() {
+            PhysicsManager.OnBeforeSimulate -= Stats.BeforeFlightStep;
             _gameEvents?.Dispose();
             _gameEvents = null;
         }
 
-        static Dictionary<string, object> One(string key, object value) {
-            return new Dictionary<string, object> { { key, value } };
+        // Reuse the live object until Unity destroys it on a scene change.
+        private static class Instance<T> where T : UnityEngine.Object {
+            internal static T Current;
+            internal static readonly FieldInfo Field = FindField();
+            private static FieldInfo FindField() {
+                for (Type t = typeof(T).BaseType; t != null; t = t.BaseType) {
+                    if (!t.IsGenericType) continue;
+                    var field = t.GetField("instance", BindingFlags.Static | BindingFlags.NonPublic);
+                    if (field != null && field.FieldType == typeof(T)) return field;
+                }
+                return null;
+            }
         }
 
         static T Singleton<T>() where T : UnityEngine.Object {
-            Type cursor = typeof(T).BaseType;
-            while (cursor != null) {
-                if (cursor.IsGenericType) {
-                    string name = cursor.GetGenericTypeDefinition().Name;
-                    if (name.StartsWith("MonoBehaviourSingleton", StringComparison.Ordinal)
-                        || name.StartsWith("NetworkBehaviourSingleton", StringComparison.Ordinal)) {
-                        FieldInfo field = cursor.GetField("instance", BindingFlags.Static | BindingFlags.NonPublic);
-                        T found = field?.GetValue(null) as T;
-                        if (found != null)
-                            return found;
-                    }
-                }
-                cursor = cursor.BaseType;
-            }
-
+            var current = Instance<T>.Current;
+            if (current) return current;
+            current = Instance<T>.Field?.GetValue(null) as T;
+            if (current) return Instance<T>.Current = current;
             return UnityEngine.Object.FindAnyObjectByType<T>();
         }
     }

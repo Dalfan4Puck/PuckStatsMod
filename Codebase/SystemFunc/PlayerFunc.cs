@@ -59,7 +59,13 @@ namespace Codebase {
         /// <param name="team">PlayerTeam, opposing team of the goalie.</param>
         /// <returns>Player, goalie found or null.</returns>
         public static Player GetOtherTeamGoalie(PlayerTeam team) {
-            return PlayerRegistry.GetPlayersByTeam(TeamFunc.GetOtherTeam(team)).FirstOrDefault(x => x.Role == PlayerRole.Goalie);
+            var opponents = TeamFunc.GetOtherTeam(team);
+            var players = PlayerRegistry.GetPlayers();
+            for (int i=0; i<players.Count; ++i) {
+                Player p = players[i];
+                if (p && p.Team == opponents && p.Role == PlayerRole.Goalie && p.IsCharacterSpawned) return p;
+            }
+            return null;
         }
 
         /// <summary>

@@ -3,9 +3,10 @@ using System.Collections.Generic;
 
 namespace Codebase {
     /// <summary>
-    /// In-process replacement for the removed string EventManager bus.
-    /// Stats and the version hub share this channel. Other mods reach it only
-    /// when they call these same methods.
+    /// Stats-private replacement for the removed string EventManager bus. StatsLive
+    /// re-publishes typed game events here under their old names; keeping them off
+    /// PHL.ModEventBus means another mod's bridge can never double-count them.
+    /// Messages to or from other mods go through PHL.ModEventBus.
     /// </summary>
     public static class ModEventBus {
         static readonly Dictionary<string, List<Action<Dictionary<string, object>>>> _listeners =
