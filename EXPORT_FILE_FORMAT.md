@@ -1,12 +1,12 @@
-# Stats Tooltip 2.07 export reference
+# Stats Tooltip 2.08 export reference
 
-The server writes one box score and one event file to the `stats` folder in its working directory. Join the files by the full prefix, including the server name and UTC game reference. Keep player IDs as strings.
+The server writes an official box score, an event file and an optional Puck comparison to the `stats` folder in its working directory. Join the files by the full prefix, including the server name and UTC game reference. Keep player IDs as strings.
 
 ## Upgrading from 1.38
 
 Update both PHLStats importers and the pbp-9 reducer before switching the server. Check that the legacy lineup reader skips `shift`, `control` and `teamtravel` rows. Their blank roster columns carry no lineup information. Preserve those rows in the full event source. A goal with an explicit empty `scorer` counts for its team and gives no player a goal.
 
-Make the 2.07 client available before enabling the new server build. The server requires the 2.00 scoreboard protocol or newer. Players still running 1.38 receive an update notice until they update and restart Puck.
+Update the server and clients to 2.08. The 2.08 server uses the same scoreboard columns for 2.07 and 2.08 clients. Players still running 1.38 receive an update notice until they update and restart Puck.
 
 ## Files
 
@@ -14,12 +14,25 @@ Make the 2.07 client available before enabling the new server build. The server 
 | --- | --- |
 | `<header>_yyyyMMdd_HHmmss_stats.json` | Final player and team totals, scoring plays, game winner and stars |
 | `<header>_yyyyMMdd_HHmmss_playbyplay.csv` | Ordered plays, participant snapshots, control intervals and rink contacts |
+| `<header>_yyyyMMdd_HHmmss_gamestats.json` | Puck's independent skater and goalie totals for comparison |
 
 `FileHeaderName` follows the server name unless `UseCustomFileHeaderName` is enabled. A game needs at least one play. With the default `EnableExportLimit`, regular, manual and early exports need eight distinct player IDs and 300 qualifying events. As in 1.38, a puck battle contributes two rows, one per participant. Both IDs count toward the player minimum. Retracted calls, the final horn, incomplete pass attempts, breakups, pokes, stick checks, rink impacts and time intervals do not qualify. `SaveEOGJSON` defaults to true. If it is false the server writes just the event CSV.
 
-The old research files `_gamestats.json`, `_gamestats.csv` and `latest_export.json` are retired. Puck’s live control, goal, assist and hit events still supply facts to the PHL scoring rules. The mod leaves old files alone. Replay recordings and their metadata come from PHL Replay.
+Set `SaveGameStatsJSON` to `false` in `oomtm450_stats_serverconfig.json` to turn off comparisons. The default is `true`, including for existing configurations that omit it. The comparison requires `SaveEOGJSON` and a successful official JSON and CSV export. No additional CSV, pointer file, per-tick tracker or upload is involved. Every server can use this feature offline.
 
-A manual snapshot closes the file with a temporary horn. The live game continues without that row. A natural finish announces a successful export only after all enabled writers succeed. If a write fails, the server can try again before returning to warmup or beginning another game. A file already present after a failure does not guarantee its partner is complete. Match both the prefix and the reference when reading a pair.
+A manual snapshot closes the file with a temporary horn. The live game continues without that row. A natural finish announces success when both official writers succeed. If either fails, the server can try again before returning to warmup or beginning another game. Comparison failures are logged separately and leave the official result intact.
+
+## Comparing Puck and Tooltip
+
+Use only `*_stats.json` and `*_playbyplay.csv` for standings and player pages. Keep the separate `*_gamestats.json` for review. It uses the historical `source: "game"` format, one row per Steam ID and team, with native `skater` and `goalie` splits. A team switch can give a player two rows. `isSnapshot` marks an interim manual export. A final export replaces it. `resultSource` is `gameResult` when Puck supplied the outcome and `playerTotals` when the score had to be reconstructed. The latter cannot establish a forfeit or uncredited goal.
+
+Run the offline comparison after collecting the files. It accepts a directory or one official JSON file.
+
+```powershell
+python QA/ReplayScoring/compare_stats.py path/to/stats
+```
+
+Each JSON line identifies a game and reports per-player differences, including cases where team totals agree. The script combines a player's stints, lists missing players separately, and skips snapshots. A mismatch is a reason to review the play. It cannot establish who was right or locate the exact touch. Use the play log, native server events and replay together. Optional `--replays index.json` adds full-game links given a JSON object mapping each full filename prefix to a 64-character PHL replay hash. No site connection is required.
 
 ## Box score
 

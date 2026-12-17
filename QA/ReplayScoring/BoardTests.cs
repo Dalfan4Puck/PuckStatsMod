@@ -39,8 +39,8 @@ static class BoardTests {
         oldLength = board.Delta(older,buffer,false,null);
         oldClient.Decode(buffer,oldLength,(_,__,mask) => Require(mask < (1 << BoardWire.TeamFeeds)));
         Console.WriteLine("PASS  prior scoreboard protocol omits feed columns and feed-only updates");
-        Require(BoardWire.Capability("2.00") == -1 && BoardWire.Capability("2.08") == -1);
-        for (int n = 1; n <= 7; n++) {
+        Require(BoardWire.Capability("2.00") == -1 && BoardWire.Capability("2.09") == -1);
+        for (int n = 1; n <= 8; n++) {
             int level = BoardWire.Capability("2.0" + n);
             Require(level == (n < 5 ? 0 : n < 7 ? 1 : 2));
             var peer = new BoardWire();
@@ -56,7 +56,7 @@ static class BoardTests {
                 Require((board.Delta(peer,buffer,false,target)>0) == (level == 2));
             }
         }
-        Console.WriteLine("PASS  2.01–2.06 omit check columns and check-only updates, 2.07 receives both");
+        Console.WriteLine("PASS  2.01–2.06 omit check columns and check-only updates, 2.07 and 2.08 receive both");
         board.Row(id)[BoardWire.FinalPoints] = 0;
         board.Row(other)[BoardWire.FinalPoints] = 0;
         var tab = new BoardWire();
