@@ -40,6 +40,9 @@ namespace StatsTooltip.Configs {
         /// </summary>
         public bool SaveEOGJSON { get; set; } = true;
 
+        /// <summary>Save Puck's own box score beside successful JSON/CSV exports for offline comparison.</summary>
+        public bool SaveGameStatsJSON { get; set; } = true;
+
         /// <summary>
         /// Int, number of milliseconds for a puck to not be considered tipped by a player's stick.
         /// </summary>

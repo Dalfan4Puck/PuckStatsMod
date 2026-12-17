@@ -16,6 +16,7 @@
     <Compile Include="../../Stats/PuckDuel.cs" Link="PuckDuel.cs" />
     <Compile Include="../../Stats/RinkContact.cs" Link="RinkContact.cs" />
     <Compile Include="../../Stats/BoardWire.cs" Link="BoardWire.cs" />
+    <Compile Include="../../Stats/GameStatsExport.cs" Link="GameStatsExport.cs" />
     <Compile Include="../../Stats/ScoringRules.cs" Link="ScoringRules.cs" />
     <Compile Include="../../Stats/PossessionLedger.cs" Link="PossessionLedger.cs" />
     <Reference Include="Puck" HintPath="$(GameManaged)\Puck.dll" />

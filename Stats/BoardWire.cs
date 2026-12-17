@@ -31,7 +31,7 @@ namespace StatsTooltip {
 
         internal static int Capability(string version) {
             switch (version) {
-                case "2.07": return 2;
+                case "2.08": case "2.07": return 2;
                 case "2.06": case "2.05": return 1;
                 case "2.04": case "2.03": case "2.02": case "2.01": return 0;
                 default: return -1;

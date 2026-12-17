@@ -38,7 +38,7 @@ namespace StatsTooltip {
         /// <summary>
         /// Const string, version of the mod.
         /// </summary>
-        private static readonly string MOD_VERSION = "2.07";
+        private static readonly string MOD_VERSION = "2.08";
 
         /// <summary>
         /// The client version the server requires. Sent to each connecting client so it can
@@ -1518,7 +1518,7 @@ namespace StatsTooltip {
         /// Use the game clock for ice time and native role totals for position and fallback.
         /// </summary>
         private static void CalculateTimeOnIce(Dictionary<string, (PlayerTeam Team, bool Goalie, double Seconds)> primaryRoles,
-            Dictionary<string,IceTime> usage) {
+            Dictionary<string,IceTime> usage, List<PlayerResult> nativeRows) {
             IceTime Line(string id) {
                 if (!usage.TryGetValue(id,out var total)) usage.Add(id,total = new IceTime());
                 return total;
@@ -1527,6 +1527,7 @@ namespace StatsTooltip {
             var timed = new Dictionary<string, double>();
             foreach (var row in MatchStatisticsRegistry.PlayerResults) {
                 if (row == null || string.IsNullOrEmpty(row.steamId)) continue;
+                nativeRows?.Add(row); // Include zero-minute rows and both sides of a team switch.
                 double seconds = (row.skater?.timeOnIce ?? 0) + (row.goalie?.timeOnIce ?? 0);
                 if (seconds <= 0) continue;
                 Line(row.steamId).AddNative(row.skater,row.goalie);
@@ -4282,7 +4283,9 @@ namespace StatsTooltip {
             // Read Puck's ice time once for the official time and primary role.
             var primaryRoles = new Dictionary<string, (PlayerTeam Team, bool Goalie, double Seconds)>();
             var usage = new Dictionary<string, IceTime>();
-            CalculateTimeOnIce(primaryRoles,usage);
+            var nativeRows = ModServerConfig.SaveEOGJSON && ModServerConfig.SaveGameStatsJSON
+                ? new List<PlayerResult>(uniquePlayerCount) : null;
+            CalculateTimeOnIce(primaryRoles,usage,nativeRows);
 
             // Calculate Plus/Minus from goal events
             CalculatePlusMinus();
@@ -4609,6 +4612,14 @@ namespace StatsTooltip {
             }
 #endif
             bool csvOk = ExportPlayByPlayCSVInternal(gameReferenceId, exportBase);
+            if (jsonOk && csvOk && nativeRows != null) {
+                try {
+                    GameStatsExport.Write(exportBase, gameReferenceId, MOD_VERSION, !publish, finalResult, nativeRows);
+                } catch (Exception ex) {
+                    // A failed comparison must never retry the podium or invalidate the official pair.
+                    Logging.LogError($"Could not save Puck comparison for {gameReferenceId}. {ex.Message}", ModServerConfig);
+                }
+            }
 #if DEBUG_MODE
             DebugTrace.Flush();
 #endif

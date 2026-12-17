@@ -446,6 +446,7 @@ Check("missing touch on a same-clock save reserves shot, save, rebound in order"
     ExportOrder.BeforeImpact(lateShot, impact) == 5 && impact == 6 && rebound == 7);
 Check("confirmed shot retains its earlier capture position", ExportOrder.BeforeImpact(3, impact) == 3);
 BoardTests.Run();
+GameStatsTests.Run();
 
 var goalDraw = new[] {(1,326.15f,283), (1,326.67f,285), (2,326f,286), (2,326f,287)};
 var afterGoal = ExportOrder.Timeline(goalDraw, x=>2, x=>x.Item2, x=>x.Item3, x=>false, x=>x.Item1).ToArray();

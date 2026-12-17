@@ -3,11 +3,13 @@ import argparse
 from collections import Counter, defaultdict
 import csv
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
+from compare_stats import report
 
 ROOT = Path(__file__).resolve().parent
 FIXTURES = ROOT / "Fixtures"
@@ -89,7 +91,36 @@ def clock_checks(path, site):
     require(worst <= .00055, "Clock round trip exceeded the expected rounding error")
 
 
+def comparison_checks(work):
+    ref = "20261213_040706"
+    official = work / f"Test_{ref}_stats.json"
+    companion = work / f"Test_{ref}_gamestats.json"
+    box = dict(teamStats=dict(gameReferenceId=ref, modVersion="2.08"),
+               players=[dict(steamId="01", faceoffWins=0, passes=3), dict(steamId="02", faceoffWins=1)])
+    official.write_text(json.dumps(box))
+    require(report(official)["status"] == "missing_puck", "Missing comparison treated as zero")
+    game = dict(source="game", gameReferenceId=ref, modVersion="2.08", players=[
+        dict(steamId="01", team="Blue", skater=dict(faceoffsWon=1, passesCompleted=1), goalie=dict(passesCompleted=1)),
+        dict(steamId="01", team="Red", skater=dict(faceoffsWon=0, passesCompleted=1), goalie=dict(passesCompleted=0)),
+        dict(steamId="02", team="Red", skater=dict(faceoffsWon=0))])
+    companion.write_text(json.dumps(game))
+    result = report(official)
+    require(result["differences"] == [
+        dict(steamId="01", metric="faceoffWins", puck=1, tooltip=0),
+        dict(steamId="02", metric="faceoffWins", puck=0, tooltip=1)], "Missed attribution or double-counted roles")
+    companion.write_text(json.dumps(dict(game, isSnapshot=True)))
+    require(report(official)["status"] == "snapshot", "Scored manual snapshot")
+    companion.write_text(json.dumps(dict(game, gameReferenceId="different")))
+    try:
+        report(official)
+    except ValueError:
+        print("PASS  comparison matches IDs, merges team switches and detects equal-total credit changes")
+    else:
+        raise ValueError("Cross-game comparison")
+
+
 def verify(work, site):
+    comparison_checks(work)
     package = FIXTURES / "review-2.07.zip"
     require(hashlib.sha256(package.read_bytes()).hexdigest() == SHA256, "Wrong or incomplete review pack")
     with ZipFile(package) as archive:

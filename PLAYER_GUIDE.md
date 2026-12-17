@@ -1,6 +1,8 @@
 # How PHL scores a play
 
-Stats Tooltip 2.07
+Stats Tooltip 2.08
+
+Scoring is unchanged from 2.07. Servers can now save Puck’s own totals for comparison. Those totals stay separate from the scoreboard, stars and official play log.
 
 ## Seven plays from ranked games
 
